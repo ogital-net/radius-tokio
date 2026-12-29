@@ -73,6 +73,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinSet;
 
 #[cfg(feature = "metrics")]
 use crate::obs::metrics;
@@ -276,6 +277,18 @@ impl ConnectionRegistry {
     }
 }
 
+/// Resolves once `shutdown` becomes `true` (or its sender drops).
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    if *shutdown.borrow_and_update() {
+        return;
+    }
+    while shutdown.changed().await.is_ok() {
+        if *shutdown.borrow() {
+            return;
+        }
+    }
+}
+
 /// Run the TCP accept loop on `listener` until `shutdown` flips to
 /// `true`. Owned by [`Server::run`](super::Server::run).
 #[allow(clippy::too_many_arguments, clippy::used_underscore_binding)]
@@ -294,16 +307,19 @@ where
     S: ClientStore,
     H: Handler,
 {
-    loop {
+    let mut connections = JoinSet::new();
+    let result = loop {
         tokio::select! {
             biased;
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    return Ok(());
-                }
+            () = wait_for_shutdown(&mut shutdown) => {
+                break Ok(());
             }
+            _ = connections.join_next(), if !connections.is_empty() => {}
             res = listener.accept() => {
-                let (stream, peer) = res?;
+                let (stream, peer) = match res {
+                    Ok(accepted) => accepted,
+                    Err(error) => break Err(error),
+                };
                 // Pre-handshake DoS gate. Run *before* we touch
                 // the socket further or spawn a task: a denied
                 // peer must cost no more than the accept() and
@@ -337,17 +353,26 @@ where
                 let registry = Arc::clone(&registry);
                 let tls_ctx = tls_ctx.clone();
                 let status_policy = Arc::clone(&status_policy);
-                tokio::spawn(async move {
+                let conn_shutdown = shutdown.clone();
+                connections.spawn(async move {
                     if let Err(_e) = handle_connection(
                         stream, peer, tls_ctx, store, handler, cache, registry,
-                        role, status_policy,
+                        role, status_policy, conn_shutdown,
                     ).await {
                         debug!(event = "radsec_connection_error", %peer, error = ?_e);
                     }
                 });
             }
         }
+    };
+    if result.is_err() {
+        // On a terminal accept error, `Server::run` has not flipped
+        // `shutdown` yet, so abort active connection tasks rather
+        // than blocking indefinitely before reporting the error.
+        connections.abort_all();
     }
+    while connections.join_next().await.is_some() {}
+    result
 }
 
 /// Per-connection driver: handshake → frame loop. Admission has
@@ -364,6 +389,7 @@ async fn handle_connection<S, H>(
     registry: Arc<ConnectionRegistry>,
     role: ListenerRole,
     status_policy: Arc<super::status::StatusServerPolicy>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
     S: ClientStore,
@@ -382,7 +408,12 @@ where
     });
     let tls = TlsConnection::accept(&tls_ctx).map_err(tls_to_io)?;
     let mut conn = AsyncTls::new(stream, tls);
-    if let Err(_e) = conn.handshake().await {
+    let handshake = tokio::select! {
+        biased;
+        () = wait_for_shutdown(&mut shutdown) => return Ok(()),
+        res = conn.handshake() => res,
+    };
+    if let Err(_e) = handshake {
         debug!(event = "radsec_handshake_failed", %peer, error = ?_e);
         count!(metrics::RADSEC_HANDSHAKE_FAILURES);
         return Ok(());
@@ -402,7 +433,14 @@ where
         let _ = conn.shutdown_clean().await;
         return Ok(());
     };
-    let Some(client) = store.lookup_radsec_by_cert(peer, &peer_cert).await else {
+    let Some(client) = (tokio::select! {
+        biased;
+        () = wait_for_shutdown(&mut shutdown) => {
+            let _ = conn.shutdown_clean().await;
+            return Ok(());
+        }
+        client = store.lookup_radsec_by_cert(peer, &peer_cert) => client,
+    }) else {
         debug!(
             event = "radsec_cert_lookup_reject",
             %peer,
@@ -436,6 +474,7 @@ where
         role,
         status_policy.as_ref(),
         close_rx,
+        shutdown,
     )
     .await;
 
@@ -450,9 +489,9 @@ where
 }
 
 /// Per-frame read/dispatch/write loop. Returns when the peer
-/// closes, the connection is revoked, the idle timer fires, or a
-/// dispatch decision (bad authenticator, malformed framing) demands
-/// a teardown.
+/// closes, the connection is revoked, the server shuts down, the
+/// idle timer fires, or a dispatch decision (bad authenticator,
+/// malformed framing) demands a teardown.
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
 async fn run_frame_loop<H: Handler>(
     conn: &mut AsyncTls,
@@ -464,6 +503,7 @@ async fn run_frame_loop<H: Handler>(
     role: ListenerRole,
     status_policy: &super::status::StatusServerPolicy,
     mut close_rx: oneshot::Receiver<()>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let mut frames = FrameReader::new();
     let mut last_key_update = std::time::Instant::now();
@@ -496,6 +536,10 @@ async fn run_frame_loop<H: Handler>(
 
         tokio::select! {
             biased;
+            () = wait_for_shutdown(&mut shutdown) => {
+                debug!(event = "radsec_shutdown", %peer, client = ?client.id());
+                return Ok(());
+            }
             _ = &mut close_rx => {
                 debug!(event = "radsec_revoked", %peer, client = ?client.id());
                 count!(metrics::RADSEC_REVOCATIONS_APPLIED);
@@ -1246,5 +1290,114 @@ mod tests {
 
         shutdown.shutdown();
         let _ = tokio::time::timeout(StdDuration::from_secs(2), server_task).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn radsec_shutdown_drains_and_closes_active_connections() {
+        let pki = build_pki();
+        let secret = b"shared-secret".to_vec();
+        let client_record = Arc::new(Client::new(secret.as_slice()));
+        let store = StaticClients::builder()
+            .add(
+                IpCidr::host(Ipv4Addr::LOCALHOST.into()),
+                Arc::clone(&client_record),
+            )
+            .build();
+
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let server_ctx =
+            TlsContext::server(&pki.server_chain_pem, &pki.server_key_pem, &pki.ca_pem).unwrap();
+        let server = Server::builder()
+            .clients(store)
+            .handler(AcceptAll)
+            .listen_radsec(addr, server_ctx)
+            .build()
+            .unwrap();
+        let shutdown = server.shutdown_handle();
+        let server_task = tokio::spawn(server.run());
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+
+        let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _ = stream.set_nodelay(true);
+        let ssl = client_side::builder(&pki.ca_pem)
+            .unwrap()
+            .with_client_cert(&pki.client_chain_pem, &pki.client_key_pem)
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut pump = ClientPump::new(stream, ssl);
+        pump.handshake().await.expect("handshake");
+
+        // Confirm the connection is live before shutdown.
+        let (_req_auth, frame) = build_access_request(21, &secret);
+        pump.write_all(&frame).await.expect("write");
+        let mut hdr = [0u8; 4];
+        pump.read_exact(&mut hdr).await.expect("read header");
+        assert_eq!(hdr[0], Code::ACCESS_ACCEPT.0);
+        let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
+        let mut body = vec![0u8; len - 4];
+        pump.read_exact(&mut body).await.expect("read body");
+
+        // Shut the server down and wait for `Server::run()` to return.
+        shutdown.shutdown();
+        tokio::time::timeout(StdDuration::from_secs(2), server_task)
+            .await
+            .expect("Server::run did not exit within timeout")
+            .expect("server task panicked")
+            .expect("Server::run returned error");
+
+        // After `Server::run()` returns, the previously open RadSec
+        // connection must be closed and cannot serve new requests.
+        let (_req_auth2, frame2) = build_access_request(22, &secret);
+        let _ = pump.write_all(&frame2).await;
+        let mut hdr2 = [0u8; 4];
+        let res = tokio::time::timeout(StdDuration::from_secs(2), pump.read_exact(&mut hdr2)).await;
+        assert!(
+            matches!(res, Ok(Err(_))),
+            "expected EOF/error on RadSec connection after shutdown, got {res:?}",
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn radsec_shutdown_does_not_hang_on_pre_handshake_connection() {
+        let pki = build_pki();
+        let secret = b"shared-secret".to_vec();
+        let client_record = Arc::new(Client::new(secret.as_slice()));
+        let store = StaticClients::builder()
+            .add(
+                IpCidr::host(Ipv4Addr::LOCALHOST.into()),
+                Arc::clone(&client_record),
+            )
+            .build();
+
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let server_ctx =
+            TlsContext::server(&pki.server_chain_pem, &pki.server_key_pem, &pki.ca_pem).unwrap();
+        let server = Server::builder()
+            .clients(store)
+            .handler(AcceptAll)
+            .listen_radsec(addr, server_ctx)
+            .build()
+            .unwrap();
+        let shutdown = server.shutdown_handle();
+        let server_task = tokio::spawn(server.run());
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+
+        // Open a raw TCP socket and send nothing (stalled pre-handshake).
+        let _stalled = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+
+        shutdown.shutdown();
+        tokio::time::timeout(StdDuration::from_secs(2), server_task)
+            .await
+            .expect("Server::run hung waiting for pre-handshake RadSec peer")
+            .expect("server task panicked")
+            .expect("Server::run returned error");
     }
 }
