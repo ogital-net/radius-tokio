@@ -165,11 +165,13 @@ impl Reply {
     /// [`super::message_authenticator`] for the `BlastRADIUS` context.
     #[must_use]
     pub fn without_message_authenticator(mut self) -> Self {
-        if self.ma_value_offset.take().is_some() {
-            // Drop the placeholder bytes (TLV header + 16-byte value)
-            // so the on-wire reply is byte-identical to one built
-            // without the slot.
-            self.buf.truncate_attributes_to(0);
+        if let Some(value_offset) = self.ma_value_offset.take() {
+            // Drop only the 18-byte placeholder (2-byte TLV header +
+            // 16-byte value) so attributes added before this call are
+            // preserved intact.
+            let start = value_offset - 2;
+            let end = value_offset + message_authenticator::VALUE_LEN;
+            self.buf.remove_bytes(start..end);
         }
         self
     }
@@ -239,9 +241,15 @@ impl Reply {
     /// Forwards [`CodecError`] from
     /// [`PacketBuffer::add_attribute`] (packet length budget exceeded
     /// — individual fragments are always ≤253 bytes by construction).
+    /// On error, any fragments already appended by this call are
+    /// rolled back so the reply remains unchanged.
     pub fn add_eap_message(&mut self, eap: &[u8]) -> Result<&mut Self, CodecError> {
+        let previous = self.buf.attributes().len();
         for chunk in eap.chunks(253) {
-            self.buf.add_attribute(super::eap::TYPE, chunk)?;
+            if let Err(error) = self.buf.add_attribute(super::eap::TYPE, chunk) {
+                self.buf.truncate_attributes_to(previous);
+                return Err(error);
+            }
         }
         Ok(self)
     }
@@ -667,12 +675,70 @@ mod tests {
             message_authenticator::verify(pkt.as_bytes(), &req_auth, secret),
             message_authenticator::Verification::Absent,
         );
-        // Opt-out really drops the placeholder: only User-Password (18) is
+        // Opt-out really drops the placeholder: only Reply-Message (18) is
         // on the wire.
         let attrs: Vec<u8> = attributes::iter(pkt.attributes())
             .map(|r| r.unwrap().attribute_type())
             .collect();
         assert_eq!(attrs, vec![18]);
+    }
+
+    #[test]
+    fn without_message_authenticator_preserves_previously_added_attributes() {
+        let secret = b"shared";
+        let req_auth = [0x42; 16];
+        let mut reply = Reply::new(Code::ACCESS_ACCEPT, 9);
+        reply.add_attribute(1, b"alice").unwrap();
+        reply.add_attribute(18, b"welcome").unwrap();
+        let reply = reply.without_message_authenticator();
+        let pkt = reply.seal_for(&req_auth, secret);
+
+        assert!(authenticator::verify_response(
+            pkt.as_bytes(),
+            &req_auth,
+            secret,
+        ));
+        assert_eq!(
+            message_authenticator::verify(pkt.as_bytes(), &req_auth, secret),
+            message_authenticator::Verification::Absent,
+        );
+        let attrs: Vec<(u8, Vec<u8>)> = attributes::iter(pkt.attributes())
+            .map(|r| {
+                let a = r.unwrap();
+                (a.attribute_type(), a.value().to_vec())
+            })
+            .collect();
+        assert_eq!(
+            attrs,
+            vec![(1, b"alice".to_vec()), (18, b"welcome".to_vec())]
+        );
+    }
+
+    #[test]
+    fn add_eap_message_rolls_back_all_fragments_on_overflow() {
+        let secret = b"shared";
+        let req_auth = [0x24; 16];
+        let mut reply = Reply::new(Code::ACCESS_CHALLENGE, 3);
+        reply.add_attribute(18, b"keep-me").unwrap();
+
+        // 4096 bytes of EAP payload needs 17 fragments (17 * 255 = 4335),
+        // which exceeds MAX_PACKET_LEN after appending ~15 fragments.
+        let oversized = vec![0xAB; 4096];
+        assert!(matches!(
+            reply.add_eap_message(&oversized),
+            Err(CodecError::PacketTooLarge { .. })
+        ));
+
+        let pkt = reply.seal_for(&req_auth, secret);
+        let attrs: Vec<(u8, Vec<u8>)> = attributes::iter(pkt.attributes())
+            .map(|r| {
+                let a = r.unwrap();
+                (a.attribute_type(), a.value().to_vec())
+            })
+            .collect();
+        assert_eq!(attrs.len(), 2);
+        assert_eq!(attrs[0].0, message_authenticator::TYPE);
+        assert_eq!(attrs[1], (18, b"keep-me".to_vec()));
     }
 
     #[test]

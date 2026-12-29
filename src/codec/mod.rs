@@ -684,11 +684,19 @@ impl PacketBuffer {
         &mut self.inner[MIN_PACKET_LEN..]
     }
 
-    /// Truncate the attribute region to `new_len` bytes. Used by the
-    /// reply builder to drop a reserved Message-Authenticator
-    /// placeholder when the caller opts out.
+    /// Truncate the attribute region to `new_len` bytes. Used to roll
+    /// back partial multi-attribute appends (such as `EAP-Message`
+    /// fragmentation) on error.
     pub(crate) fn truncate_attributes_to(&mut self, new_len: usize) {
         self.inner.truncate(MIN_PACKET_LEN + new_len);
+    }
+
+    /// Remove a byte range from the packet buffer while keeping any
+    /// subsequent bytes intact. Used by the reply builder to drop its
+    /// reserved `Message-Authenticator` slot without discarding
+    /// attributes added prior to opt-out.
+    pub(crate) fn remove_bytes(&mut self, range: std::ops::Range<usize>) {
+        self.inner.drain(range);
     }
 
     /// Finalize this buffer as an outbound RFC 2866 / RFC 5176
