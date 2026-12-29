@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tokio::net::UdpSocket;
 
-use crate::codec::header::MAX_PACKET_LEN;
+use crate::codec::header::{Code, MAX_PACKET_LEN};
 use crate::codec::request::Request;
 use crate::codec::response::Response;
 use crate::exchange::{ClientConfig, ClientError, Registry};
@@ -13,7 +13,9 @@ use crate::{CodecError, PacketBuffer};
 /// Multiplexed RADIUS/UDP client owning one socket and reader task.
 ///
 /// Share with `Arc`. Cancellation releases the pending identifier. UDP
-/// retries resend identical bytes; invalid replies never complete a request.
+/// retries resend identical bytes (except `Status-Server`, which sends
+/// a fresh probe with a new Identifier and Request Authenticator per
+/// RFC 5997 §4.1); invalid replies never complete a request.
 pub struct UdpClient {
     socket: Arc<UdpSocket>,
     registry: Arc<Registry>,
@@ -69,6 +71,9 @@ impl UdpClient {
         secret: &[u8],
         request: Request,
     ) -> Result<Response, ClientError> {
+        if request.code() == Code::STATUS_SERVER {
+            return self.send_status_probe(target, secret, &request).await;
+        }
         self.send_with(
             target,
             secret,
@@ -76,6 +81,36 @@ impl UdpClient {
             |_, _| {},
         )
         .await
+    }
+
+    async fn send_status_probe(
+        &self,
+        target: SocketAddr,
+        secret: &[u8],
+        request: &Request,
+    ) -> Result<Response, ClientError> {
+        let mut wait = self.config.initial_timeout;
+        for attempt in 0..=u16::from(self.config.max_retries) {
+            let mut pending = self.registry.register(
+                target,
+                secret,
+                self.config.max_in_flight_per_target,
+                |identifier| Ok(request.seal_status_probe(identifier, secret)),
+            )?;
+            self.socket
+                .send_to(pending.packet.as_bytes(), target)
+                .await?;
+            match tokio::time::timeout(wait, &mut pending.receiver).await {
+                Ok(Ok(response)) => return response,
+                Ok(Err(_)) => return Err(ClientError::Closed),
+                Err(_) if attempt < u16::from(self.config.max_retries) => {
+                    drop(pending);
+                    wait = wait.saturating_mul(self.config.backoff_multiplier.max(1));
+                }
+                Err(_) => return Err(ClientError::Timeout),
+            }
+        }
+        Err(ClientError::Timeout)
     }
 
     pub(crate) async fn send_with<F, S>(

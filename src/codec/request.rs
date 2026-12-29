@@ -203,6 +203,22 @@ impl Request {
         self.buf.set_authenticator(auth);
         Ok(self.buf)
     }
+
+    /// Seal a fresh Status-Server probe from an unsealed template so
+    /// each UDP retry carries a new Identifier and a new Request
+    /// Authenticator (RFC 5997 §4.1).
+    pub(crate) fn seal_status_probe(&self, identifier: u8, secret: &[u8]) -> PacketBuffer {
+        debug_assert_eq!(self.code(), Code::STATUS_SERVER);
+        debug_assert!(self.password.is_none());
+        let mut buf = self.buf.clone_buf();
+        buf.set_identifier(identifier);
+        let auth = authenticator::random_request_authenticator();
+        buf.patch_length();
+        let tag = message_authenticator::compute(buf.as_bytes(), &auth, secret);
+        message_authenticator::patch(&mut buf, 22, &tag);
+        buf.set_authenticator(auth);
+        buf
+    }
 }
 
 #[cfg(test)]

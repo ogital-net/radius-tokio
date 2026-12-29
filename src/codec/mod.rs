@@ -322,6 +322,12 @@ impl PacketBuffer {
         Ok(Self { inner })
     }
 
+    pub(crate) fn clone_buf(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+
     /// Recycle this buffer for a new packet without freeing its
     /// backing allocation. The header is rewritten with the supplied
     /// `code` / `identifier`, the Authenticator placeholder is
