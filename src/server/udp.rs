@@ -59,7 +59,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::codec::header::MAX_PACKET_LEN;
@@ -78,6 +78,11 @@ use super::store::ClientStore;
 /// interval"; 30s comfortably covers every NAS we care about.
 pub(crate) const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(30);
 
+/// Default per-listener cap on concurrently spawned UDP packet tasks.
+/// Prevents slow handlers or spoofed-source bursts from accumulating
+/// unbounded Tokio tasks and datagram buffers in memory.
+pub(crate) const DEFAULT_MAX_IN_FLIGHT: usize = 1024;
+
 /// Run the UDP receive loop on `socket` until `shutdown` flips to
 /// `true`. Owned by [`Server::run`](super::Server::run).
 #[allow(clippy::too_many_arguments)]
@@ -88,6 +93,7 @@ pub(crate) async fn serve_udp<S, H>(
     cache: Arc<DedupCache>,
     role: ListenerRole,
     status_policy: Arc<StatusServerPolicy>,
+    max_in_flight: usize,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
@@ -95,6 +101,7 @@ where
     H: Handler,
 {
     let socket = Arc::new(socket);
+    let permits = Arc::new(Semaphore::new(max_in_flight.max(1)));
     // Captured once: the bound address never changes after
     // `bind()`, so exposing it through `Request::dst()` is just a
     // copy. For wildcard binds this is `0.0.0.0:port` /
@@ -130,6 +137,15 @@ where
                     continue;
                 };
 
+                // Bound concurrent per-packet tasks so slow handlers or
+                // spoofed known-IP bursts shed load instead of growing
+                // memory without bound.
+                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                    debug!(event = "drop", reason = "overloaded", %src, len);
+                    count!(metrics::PACKETS_DROPPED, "reason" => "overloaded");
+                    continue;
+                };
+
                 // Copy the datagram out of the shared scratch buffer
                 // so the next recv_from can overwrite it, then spawn
                 // the parse / verify / dispatch / seal / send pipeline
@@ -141,6 +157,7 @@ where
                 let cache = Arc::clone(&cache);
                 let status_policy = Arc::clone(&status_policy);
                 packets.spawn(async move {
+                    let _permit = permit;
                     process_packet(
                         &socket,
                         datagram,
@@ -481,6 +498,7 @@ mod tests {
             cache,
             ListenerRole::Auth,
             Arc::new(StatusServerPolicy::Enabled),
+            DEFAULT_MAX_IN_FLIGHT,
             rx,
         )
         .await
@@ -767,6 +785,9 @@ mod tests {
         {
             let deadline = tokio::time::Instant::now() + timeout;
             loop {
+                let notified = self.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 if pred(&self.events.lock().unwrap()) {
                     return true;
                 }
@@ -774,8 +795,6 @@ mod tests {
                 if now >= deadline {
                     return false;
                 }
-                let notified = self.notify.notified();
-                tokio::pin!(notified);
                 if tokio::time::timeout_at(deadline, &mut notified)
                     .await
                     .is_err()
@@ -834,6 +853,10 @@ mod tests {
     async fn tracing_emits_request_and_reply_events() {
         let sink = Arc::new(EventSink::default());
         let _guard = tracing::subscriber::set_default(Arc::clone(&sink));
+        // Refresh cached callsite interests after registering the
+        // thread-local subscriber so parallel tests without a
+        // subscriber cannot leave callsites cached as `Interest::never`.
+        tracing::callsite::rebuild_interest_cache();
 
         let (server_sock, server_addr) = bind_loopback().await;
         let secret = b"shared".to_vec();
@@ -889,6 +912,7 @@ mod tests {
     async fn tracing_unknown_client_emits_debug_drop() {
         let sink = Arc::new(EventSink::default());
         let _guard = tracing::subscriber::set_default(Arc::clone(&sink));
+        tracing::callsite::rebuild_interest_cache();
 
         let (server_sock, server_addr) = bind_loopback().await;
         // Empty store → every source IP is unknown.
@@ -1052,6 +1076,90 @@ mod tests {
         let res =
             tokio::time::timeout(Duration::from_millis(150), client_sock.recv_from(&mut buf)).await;
         assert!(res.is_err(), "invalid MA must always be dropped");
+
+        tx.send(true).unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn udp_drops_excess_packets_when_in_flight_limit_reached() {
+        struct GateHandler {
+            entered: Semaphore,
+            release: Semaphore,
+            calls: Mutex<usize>,
+        }
+
+        impl Handler for GateHandler {
+            async fn handle(&self, request: Request<'_>) -> HandlerResult {
+                *self.calls.lock().unwrap() += 1;
+                self.entered.add_permits(1);
+                let _ = self.release.acquire().await.unwrap();
+                HandlerResult::Reply(request.reply(Code::ACCESS_ACCEPT))
+            }
+        }
+
+        let (server_sock, server_addr) = bind_loopback().await;
+        let secret = b"shared".to_vec();
+        let client = Arc::new(Client::new(secret.as_slice()));
+        let store = Arc::new(
+            StaticClients::builder()
+                .add(IpCidr::host(Ipv4Addr::LOCALHOST.into()), client)
+                .build(),
+        );
+        let handler = Arc::new(GateHandler {
+            entered: Semaphore::new(0),
+            release: Semaphore::new(0),
+            calls: Mutex::new(0),
+        });
+        let cache = Arc::new(DedupCache::new(DEFAULT_DEDUP_TTL));
+        let (tx, rx) = watch::channel(false);
+        let server = tokio::spawn(serve_udp(
+            server_sock,
+            store,
+            Arc::clone(&handler),
+            cache,
+            ListenerRole::Auth,
+            Arc::new(StatusServerPolicy::Enabled),
+            1, // allow only 1 in-flight packet at a time
+            rx,
+        ));
+
+        let client_sock = TokioUdp::bind("127.0.0.1:0").await.unwrap();
+        let (_, req1) = build_access_request(1, &secret);
+        let (_, req2) = build_access_request(2, &secret);
+        let (_, req3) = build_access_request(3, &secret);
+
+        // Request 1 occupies the single permit.
+        client_sock.send_to(&req1, server_addr).await.unwrap();
+        handler.entered.acquire().await.unwrap().forget();
+
+        // Request 2 arrives while saturated and must be dropped.
+        client_sock.send_to(&req2, server_addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(*handler.calls.lock().unwrap(), 1);
+
+        // Release request 1 and observe its reply.
+        handler.release.add_permits(1);
+        let mut buf = vec![0u8; MAX_PACKET_LEN];
+        let (len, _) =
+            tokio::time::timeout(Duration::from_secs(1), client_sock.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+        let (hdr1, _) = Header::parse(&buf[..len]).unwrap();
+        assert_eq!(hdr1.identifier, 1);
+
+        // Permit is free again: request 3 succeeds.
+        handler.release.add_permits(1);
+        client_sock.send_to(&req3, server_addr).await.unwrap();
+        let (len, _) =
+            tokio::time::timeout(Duration::from_secs(1), client_sock.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+        let (hdr3, _) = Header::parse(&buf[..len]).unwrap();
+        assert_eq!(hdr3.identifier, 3);
+        assert_eq!(*handler.calls.lock().unwrap(), 2);
 
         tx.send(true).unwrap();
         server.await.unwrap().unwrap();

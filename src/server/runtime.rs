@@ -26,7 +26,7 @@ use super::radsec::{serve_radsec, ConnectionRegistry};
 use super::role::ListenerRole;
 use super::status::StatusServerPolicy;
 use super::store::ClientStore;
-use super::udp::{serve_udp, DEFAULT_DEDUP_TTL};
+use super::udp::{serve_udp, DEFAULT_DEDUP_TTL, DEFAULT_MAX_IN_FLIGHT};
 
 #[cfg(feature = "radsec")]
 use crate::tls::TlsContext;
@@ -218,6 +218,7 @@ pub struct Server<S, H> {
     #[cfg(feature = "radsec")]
     connections: Arc<ConnectionRegistry>,
     dedup_ttl: Duration,
+    max_in_flight_udp: usize,
     status_policy: Arc<StatusServerPolicy>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
@@ -301,6 +302,7 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
                 Arc::clone(&cache),
                 *role,
                 Arc::clone(&self.status_policy),
+                self.max_in_flight_udp,
                 self.shutdown_rx.clone(),
             ));
         }
@@ -367,6 +369,7 @@ pub struct ServerBuilder<S, H> {
     #[cfg(feature = "radsec")]
     radsec_binds: Vec<(SocketAddr, TlsContext, ListenerRole)>,
     dedup_ttl: Duration,
+    max_in_flight_udp: usize,
     status_policy: StatusServerPolicy,
 }
 
@@ -379,6 +382,7 @@ impl<S, H> Default for ServerBuilder<S, H> {
             #[cfg(feature = "radsec")]
             radsec_binds: Vec::new(),
             dedup_ttl: DEFAULT_DEDUP_TTL,
+            max_in_flight_udp: DEFAULT_MAX_IN_FLIGHT,
             status_policy: StatusServerPolicy::default(),
         }
     }
@@ -491,12 +495,22 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
+    /// Cap the number of concurrently spawned UDP packet tasks per
+    /// listener. Excess admitted datagrams are dropped before
+    /// copying or spawning. Default is `1024`.
+    #[must_use]
+    pub fn max_in_flight_udp(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight_udp = max_in_flight;
+        self
+    }
+
     /// Finalise the builder.
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if either the client
-    /// store or the handler was not set.
+    /// store or the handler was not set, or if `max_in_flight_udp` is
+    /// zero.
     pub fn build(self) -> io::Result<Server<S, H>> {
         let store = self
             .store
@@ -504,6 +518,12 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         let handler = self
             .handler
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing handler"))?;
+        if self.max_in_flight_udp == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "max_in_flight_udp must be at least 1",
+            ));
+        }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Ok(Server {
             store,
@@ -514,6 +534,7 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
             #[cfg(feature = "radsec")]
             connections: Arc::new(ConnectionRegistry::default()),
             dedup_ttl: self.dedup_ttl,
+            max_in_flight_udp: self.max_in_flight_udp,
             status_policy: Arc::new(self.status_policy),
             shutdown_tx,
             shutdown_rx,
@@ -566,6 +587,17 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn build_requires_store_and_handler() {
         let res = Server::<StaticClients, AcceptAll>::builder().build();
+        assert!(res.is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn build_rejects_zero_max_in_flight_udp() {
+        let store = StaticClients::builder().build();
+        let res = Server::builder()
+            .clients(store)
+            .handler(AcceptAll)
+            .max_in_flight_udp(0)
+            .build();
         assert!(res.is_err());
     }
 
