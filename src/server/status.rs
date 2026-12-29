@@ -75,6 +75,13 @@ pub enum StatusServerPolicy {
     /// `Reply-Message`) and may veto the reply by returning
     /// [`StatusAction::Drop`].
     Custom(Arc<dyn StatusResponder>),
+    /// Built-in responder is bypassed and validated Status-Server
+    /// probes (from clients with [`Client::status_server_enabled`]
+    /// set to `true`) are dispatched to the consumer's
+    /// [`Handler`](super::Handler) — for example, a
+    /// [`CodeRouterBuilder::status_server`](super::CodeRouterBuilder::status_server)
+    /// slot.
+    ForwardToHandler,
 }
 
 impl std::fmt::Debug for StatusServerPolicy {
@@ -83,6 +90,7 @@ impl std::fmt::Debug for StatusServerPolicy {
             Self::Disabled => f.write_str("StatusServerPolicy::Disabled"),
             Self::Enabled => f.write_str("StatusServerPolicy::Enabled"),
             Self::Custom(_) => f.write_str("StatusServerPolicy::Custom(..)"),
+            Self::ForwardToHandler => f.write_str("StatusServerPolicy::ForwardToHandler"),
         }
     }
 }
@@ -161,7 +169,7 @@ pub(crate) fn build_status_reply(
     src: SocketAddr,
 ) -> Option<Reply> {
     let custom = match policy {
-        StatusServerPolicy::Disabled => return None,
+        StatusServerPolicy::Disabled | StatusServerPolicy::ForwardToHandler => return None,
         StatusServerPolicy::Enabled => None,
         StatusServerPolicy::Custom(responder) => Some(Arc::clone(responder)),
     };

@@ -307,35 +307,37 @@ pub(crate) async fn dispatch_validated<H: Handler>(
                     identifier: header.identifier,
                 };
             }
-            let Some(mut reply) = status::build_status_reply(
-                ctx.policy,
-                ctx.role,
-                ctx.transport,
-                header.identifier,
-                client,
-                peer,
-            ) else {
-                return Dispatched::StatusServerDisabled {
-                    identifier: header.identifier,
+            if !matches!(ctx.policy, StatusServerPolicy::ForwardToHandler) {
+                let Some(mut reply) = status::build_status_reply(
+                    ctx.policy,
+                    ctx.role,
+                    ctx.transport,
+                    header.identifier,
+                    client,
+                    peer,
+                ) else {
+                    return Dispatched::StatusServerDisabled {
+                        identifier: header.identifier,
+                    };
                 };
-            };
-            if !preserve_proxy_state(attrs, &mut reply) {
-                return Dispatched::ProxyStateError {
-                    code: header.code,
+                if !preserve_proxy_state(attrs, &mut reply) {
+                    return Dispatched::ProxyStateError {
+                        code: header.code,
+                        identifier: header.identifier,
+                    };
+                }
+                let sealed = reply.seal_for(&header.authenticator, client.secret());
+                cache.insert(dedup_key, sealed.as_bytes());
+                return Dispatched::StatusServerReply {
+                    sealed,
                     identifier: header.identifier,
+                    role: ctx.role,
                 };
             }
-            let sealed = reply.seal_for(&header.authenticator, client.secret());
-            cache.insert(dedup_key, sealed.as_bytes());
-            return Dispatched::StatusServerReply {
-                sealed,
-                identifier: header.identifier,
-                role: ctx.role,
-            };
         }
-        // No status context (transport doesn't enable Status-Server
-        // for this listener at all) — fall through to handler
-        // dispatch so the consumer can decide.
+        // `StatusServerPolicy::ForwardToHandler` (or no status
+        // context) — fall through to handler dispatch so the
+        // consumer can handle Status-Server probes directly.
     }
 
     let request = Request::new(

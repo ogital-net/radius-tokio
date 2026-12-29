@@ -432,3 +432,87 @@ async fn retransmit_replays_cached_reply_byte_for_byte() {
     shutdown.shutdown();
     let _ = task.await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn forward_to_handler_routes_status_server_to_code_router() {
+    struct CustomStatusHandler(Arc<AtomicUsize>);
+    impl Handler for CustomStatusHandler {
+        fn handle(
+            &self,
+            request: Request<'_>,
+        ) -> impl std::future::Future<Output = HandlerResult> + Send {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            let mut reply = request.reply(Code::ACCESS_ACCEPT);
+            reply.add_attribute(18, b"custom-router-status").unwrap();
+            std::future::ready(HandlerResult::Reply(reply))
+        }
+    }
+
+    let secret = b"shh".to_vec();
+    let bind = pick_port().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let router = radius_tokio::server::CodeRouter::builder()
+        .status_server(CustomStatusHandler(Arc::clone(&calls)))
+        .build();
+
+    let server = Server::builder()
+        .clients(make_store(&secret, true))
+        .handler(router)
+        .listen_udp(bind)
+        .status_server_policy(StatusServerPolicy::ForwardToHandler)
+        .build()
+        .expect("build");
+    let shutdown = server.shutdown_handle();
+    let task = tokio::spawn(server.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (req_auth, datagram) = build_status_server(19, &secret);
+    probe.send_to(&datagram, bind).await.unwrap();
+    let reply = recv_one(&probe).await;
+
+    assert_eq!(reply[0], Code::ACCESS_ACCEPT.0);
+    assert_eq!(reply[1], 19);
+    assert!(authenticator::verify_response(&reply, &req_auth, &secret));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    let has_custom_msg = radius_tokio::attributes::iter(&reply[20..])
+        .filter_map(Result::ok)
+        .any(|a| {
+            a.attribute_type() == attrs::REPLY_MESSAGE.code && a.value() == b"custom-router-status"
+        });
+    assert!(has_custom_msg, "expected custom handler Reply-Message");
+
+    shutdown.shutdown();
+    let _ = task.await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn per_client_disable_still_blocks_under_forward_to_handler() {
+    let secret = b"shh".to_vec();
+    let bind = pick_port().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let server = Server::builder()
+        .clients(make_store(&secret, false))
+        .handler(CountHandler {
+            calls: Arc::clone(&calls),
+        })
+        .listen_udp(bind)
+        .status_server_policy(StatusServerPolicy::ForwardToHandler)
+        .build()
+        .expect("build");
+    let shutdown = server.shutdown_handle();
+    let task = tokio::spawn(server.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let (_auth, datagram) = build_status_server(20, &secret);
+    probe.send_to(&datagram, bind).await.unwrap();
+    expect_silence(&probe).await;
+
+    shutdown.shutdown();
+    let _ = task.await;
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}

@@ -213,9 +213,9 @@ impl CodeRouterBuilder {
     /// intercepts Status-Server probes before they reach the user
     /// handler whenever
     /// [`StatusServerPolicy`](super::status::StatusServerPolicy)
-    /// is `Enabled` (the default). This slot is therefore only
-    /// reached when the policy is `Disabled` and the operator
-    /// wants to answer probes from their own logic.
+    /// is `Enabled`, `Custom`, or `Disabled`. This slot is reached
+    /// when the server is configured with
+    /// [`StatusServerPolicy::ForwardToHandler`](super::status::StatusServerPolicy::ForwardToHandler).
     #[must_use]
     pub fn status_server<H: Handler>(mut self, handler: H) -> Self {
         self.status_server = Some(Arc::new(handler));
