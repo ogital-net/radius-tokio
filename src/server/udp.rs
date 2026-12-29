@@ -848,15 +848,53 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
+    /// Keep at least two registered `tracing::Dispatch` instances alive
+    /// for the lifetime of the test binary so `tracing-core` leaves its
+    /// single-dispatcher fast path (`has_just_one`). Without this, a
+    /// parallel non-tracing UDP test on another thread can register a
+    /// callsite for the first time via its thread-local `NoSubscriber`
+    /// and permanently cache `Interest::never()`, causing thread-local
+    /// `set_default` tests to miss events intermittently.
+    #[cfg(feature = "tracing")]
+    fn ensure_multi_dispatch_tracing() {
+        use std::sync::OnceLock;
+
+        struct InterestAnchor;
+        impl tracing::Subscriber for InterestAnchor {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                false
+            }
+            fn register_callsite(
+                &self,
+                _: &'static tracing::Metadata<'static>,
+            ) -> tracing::subscriber::Interest {
+                tracing::subscriber::Interest::sometimes()
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        static ANCHOR: OnceLock<(tracing::Dispatch, tracing::Dispatch)> = OnceLock::new();
+        ANCHOR.get_or_init(|| {
+            (
+                tracing::Dispatch::new(InterestAnchor),
+                tracing::Dispatch::new(InterestAnchor),
+            )
+        });
+    }
+
     #[cfg(feature = "tracing")]
     #[tokio::test(flavor = "current_thread")]
     async fn tracing_emits_request_and_reply_events() {
+        ensure_multi_dispatch_tracing();
         let sink = Arc::new(EventSink::default());
         let _guard = tracing::subscriber::set_default(Arc::clone(&sink));
-        // Refresh cached callsite interests after registering the
-        // thread-local subscriber so parallel tests without a
-        // subscriber cannot leave callsites cached as `Interest::never`.
-        tracing::callsite::rebuild_interest_cache();
 
         let (server_sock, server_addr) = bind_loopback().await;
         let secret = b"shared".to_vec();
@@ -910,9 +948,9 @@ mod tests {
     #[cfg(feature = "tracing")]
     #[tokio::test(flavor = "current_thread")]
     async fn tracing_unknown_client_emits_debug_drop() {
+        ensure_multi_dispatch_tracing();
         let sink = Arc::new(EventSink::default());
         let _guard = tracing::subscriber::set_default(Arc::clone(&sink));
-        tracing::callsite::rebuild_interest_cache();
 
         let (server_sock, server_addr) = bind_loopback().await;
         // Empty store → every source IP is unknown.
