@@ -430,6 +430,20 @@ async fn process_packet<H>(
                 "reason" => "status_server_disabled",
             );
         }
+        Dispatched::ProxyStateError {
+            code: _code,
+            identifier: _identifier,
+        } => {
+            debug!(
+                event = "drop",
+                reason = "proxy_state_error",
+                %src,
+                client = ?client.id(),
+                code = _code.0,
+                id = _identifier,
+            );
+            count!(metrics::PACKETS_DROPPED, "reason" => "proxy_state_error");
+        }
     }
 }
 

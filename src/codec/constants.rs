@@ -24,6 +24,9 @@ pub(crate) const REPLY_MESSAGE: u8 = 18;
 /// `Vendor-Specific` (RFC 2865 §5.26).
 pub(crate) const VENDOR_SPECIFIC: u8 = 26;
 
+/// `Proxy-State` (RFC 2865 §5.33).
+pub(crate) const PROXY_STATE: u8 = 33;
+
 /// `Acct-Status-Type` (RFC 2866 §5.1).
 pub(crate) const ACCT_STATUS_TYPE: u8 = 40;
 

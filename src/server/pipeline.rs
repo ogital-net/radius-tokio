@@ -37,6 +37,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::codec::attributes;
+use crate::codec::constants::PROXY_STATE;
+use crate::codec::encode::Reply;
 use crate::codec::header::{Code, Header, HeaderError};
 use crate::codec::message_authenticator::Verification;
 use crate::codec::{authenticator, message_authenticator, PacketBuffer};
@@ -214,6 +217,10 @@ pub(crate) enum Dispatched {
     /// [`StatusResponder`](super::status::StatusResponder))
     /// declined to produce a reply.
     StatusServerDisabled { identifier: u8 },
+    /// Preserving inbound `Proxy-State` attributes (RFC 2865 §5.33)
+    /// failed (either because the request attributes were malformed
+    /// or appending them exceeded the 4096-byte packet limit).
+    ProxyStateError { code: Code, identifier: u8 },
 }
 
 impl Dispatched {
@@ -226,9 +233,26 @@ impl Dispatched {
             }
             Self::HandlerDrop { .. }
             | Self::StatusServerDisabledPerClient { .. }
-            | Self::StatusServerDisabled { .. } => None,
+            | Self::StatusServerDisabled { .. }
+            | Self::ProxyStateError { .. } => None,
         }
     }
+}
+
+/// Echo every inbound `Proxy-State` attribute (RFC 2865 §2.3 / §5.33,
+/// RFC 5997 §4.2) onto `reply` unmodified and in the original order.
+fn preserve_proxy_state(attrs: &[u8], reply: &mut Reply) -> bool {
+    for attr in attributes::iter(attrs) {
+        let Ok(attr) = attr else {
+            return false;
+        };
+        if attr.attribute_type() == PROXY_STATE
+            && reply.add_attribute(PROXY_STATE, attr.value()).is_err()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Look up the dedup cache; on a miss either (a) short-circuit
@@ -283,7 +307,7 @@ pub(crate) async fn dispatch_validated<H: Handler>(
                     identifier: header.identifier,
                 };
             }
-            let Some(reply) = status::build_status_reply(
+            let Some(mut reply) = status::build_status_reply(
                 ctx.policy,
                 ctx.role,
                 ctx.transport,
@@ -295,6 +319,12 @@ pub(crate) async fn dispatch_validated<H: Handler>(
                     identifier: header.identifier,
                 };
             };
+            if !preserve_proxy_state(attrs, &mut reply) {
+                return Dispatched::ProxyStateError {
+                    code: header.code,
+                    identifier: header.identifier,
+                };
+            }
             let sealed = reply.seal_for(&header.authenticator, client.secret());
             cache.insert(dedup_key, sealed.as_bytes());
             return Dispatched::StatusServerReply {
@@ -327,7 +357,7 @@ pub(crate) async fn dispatch_validated<H: Handler>(
         handler_t0.elapsed().as_secs_f64()
     );
 
-    let reply = match result {
+    let mut reply = match result {
         HandlerResult::Reply(reply) => reply,
         HandlerResult::Drop => {
             return Dispatched::HandlerDrop {
@@ -336,6 +366,13 @@ pub(crate) async fn dispatch_validated<H: Handler>(
             };
         }
     };
+
+    if !preserve_proxy_state(attrs, &mut reply) {
+        return Dispatched::ProxyStateError {
+            code: header.code,
+            identifier: header.identifier,
+        };
+    }
 
     let sealed = reply.seal_for(&header.authenticator, client.secret());
     cache.insert(dedup_key, sealed.as_bytes());
@@ -492,6 +529,12 @@ mod tests {
         assert!(Dispatched::StatusServerDisabled { identifier: 7 }
             .bytes()
             .is_none());
+        assert!(Dispatched::ProxyStateError {
+            code: Code::ACCESS_REQUEST,
+            identifier: 7,
+        }
+        .bytes()
+        .is_none());
     }
 
     #[test]
@@ -504,6 +547,163 @@ mod tests {
             &[0u8; 32],
             b"secret",
         ));
+    }
+
+    struct StaticReplyHandler {
+        fill_near_max: bool,
+    }
+
+    impl Handler for StaticReplyHandler {
+        fn handle(
+            &self,
+            request: Request<'_>,
+        ) -> impl std::future::Future<Output = HandlerResult> + Send {
+            let mut reply = request.reply(Code::ACCESS_ACCEPT);
+            if self.fill_near_max {
+                // Fill the reply so there is no room left for another
+                // Proxy-State attribute.
+                while reply.add_attribute(18, &[b'x'; 253]).is_ok() {}
+                while reply.add_attribute(18, &[b'y'; 16]).is_ok() {}
+            } else {
+                reply.add_attribute(18, b"ok").unwrap();
+            }
+            std::future::ready(HandlerResult::Reply(reply))
+        }
+    }
+
+    fn build_signed_request(code: Code, id: u8, secret: &[u8], proxy_states: &[&[u8]]) -> Vec<u8> {
+        let mut buf = PacketBuffer::new(code, id);
+        buf.set_authenticator([0x11; 16]);
+        for ps in proxy_states {
+            buf.add_attribute(PROXY_STATE, ps).unwrap();
+        }
+        let offset = message_authenticator::append_zeroed_slot(&mut buf).unwrap();
+        buf.patch_length();
+        let tag = message_authenticator::compute(buf.as_bytes(), &[0x11; 16], secret);
+        message_authenticator::patch(&mut buf, offset, &tag);
+        buf.as_bytes().to_vec()
+    }
+
+    fn extract_proxy_states(packet: &[u8]) -> Vec<Vec<u8>> {
+        let (_hdr, attrs) = Header::parse(packet).unwrap();
+        attributes::iter(attrs)
+            .filter_map(Result::ok)
+            .filter(|a| a.attribute_type() == PROXY_STATE)
+            .map(|a| a.value().to_vec())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn handler_reply_preserves_proxy_state_in_order() {
+        let secret = b"shared-secret";
+        let client = Arc::new(Client::new(secret.as_slice()));
+        let req = build_signed_request(
+            Code::ACCESS_REQUEST,
+            9,
+            secret,
+            &[b"hop-1", b"hop-2-binary-\x00\xff"],
+        );
+        let Validated::Ok { header, attrs } = validate(&req, &client) else {
+            panic!("request must validate");
+        };
+        let req_auth = header.authenticator;
+        let cache = DedupCache::new(std::time::Duration::from_secs(30));
+        let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:1812".parse().unwrap();
+        let handler = StaticReplyHandler {
+            fill_near_max: false,
+        };
+
+        let dispatched =
+            dispatch_validated(header, attrs, peer, local, &client, &handler, &cache, None).await;
+        let Dispatched::Reply { sealed, .. } = dispatched else {
+            panic!("expected Reply");
+        };
+        let reply_bytes = sealed.as_bytes();
+        assert!(authenticator::verify_response(
+            reply_bytes,
+            &req_auth,
+            secret
+        ));
+        assert_eq!(
+            message_authenticator::verify(reply_bytes, &req_auth, secret),
+            Verification::Valid
+        );
+        assert_eq!(
+            extract_proxy_states(reply_bytes),
+            vec![b"hop-1".to_vec(), b"hop-2-binary-\x00\xff".to_vec()],
+        );
+    }
+
+    #[tokio::test]
+    async fn status_server_reply_preserves_proxy_state_in_order() {
+        let secret = b"shared-secret";
+        let client = Arc::new(Client::new(secret.as_slice()));
+        let req = build_signed_request(Code::STATUS_SERVER, 12, secret, &[b"p1", b"p2"]);
+        let Validated::Ok { header, attrs } = validate(&req, &client) else {
+            panic!("status request must validate");
+        };
+        let req_auth = header.authenticator;
+        let cache = DedupCache::new(std::time::Duration::from_secs(30));
+        let peer: SocketAddr = "127.0.0.1:40001".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:1812".parse().unwrap();
+        let handler = StaticReplyHandler {
+            fill_near_max: false,
+        };
+        let policy = StatusServerPolicy::Enabled;
+
+        let dispatched = dispatch_validated(
+            header,
+            attrs,
+            peer,
+            local,
+            &client,
+            &handler,
+            &cache,
+            Some(StatusServerContext {
+                role: ListenerRole::Auth,
+                transport: StatusTransport::Udp,
+                policy: &policy,
+            }),
+        )
+        .await;
+        let Dispatched::StatusServerReply { sealed, .. } = dispatched else {
+            panic!("expected StatusServerReply");
+        };
+        let reply_bytes = sealed.as_bytes();
+        assert!(authenticator::verify_response(
+            reply_bytes,
+            &req_auth,
+            secret
+        ));
+        assert_eq!(
+            message_authenticator::verify(reply_bytes, &req_auth, secret),
+            Verification::Valid
+        );
+        assert_eq!(
+            extract_proxy_states(reply_bytes),
+            vec![b"p1".to_vec(), b"p2".to_vec()],
+        );
+    }
+
+    #[tokio::test]
+    async fn proxy_state_overflow_drops_instead_of_panicking() {
+        let secret = b"shared-secret";
+        let client = Arc::new(Client::new(secret.as_slice()));
+        let req = build_signed_request(Code::ACCESS_REQUEST, 13, secret, &[&[0xAA; 200]]);
+        let Validated::Ok { header, attrs } = validate(&req, &client) else {
+            panic!("request must validate");
+        };
+        let cache = DedupCache::new(std::time::Duration::from_secs(30));
+        let peer: SocketAddr = "127.0.0.1:40002".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:1812".parse().unwrap();
+        let handler = StaticReplyHandler {
+            fill_near_max: true,
+        };
+
+        let dispatched =
+            dispatch_validated(header, attrs, peer, local, &client, &handler, &cache, None).await;
+        assert!(matches!(dispatched, Dispatched::ProxyStateError { .. }));
     }
 
     #[tokio::test]

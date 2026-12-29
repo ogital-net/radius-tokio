@@ -856,6 +856,21 @@ async fn process_frame<H: Handler>(
             );
             Ok(())
         }
+        Dispatched::ProxyStateError {
+            code: _code,
+            identifier: _identifier,
+        } => {
+            debug!(
+                event = "radsec_drop",
+                reason = "proxy_state_error",
+                %peer,
+                client = ?client.id(),
+                code = _code.0,
+                id = _identifier,
+            );
+            count!(metrics::PACKETS_DROPPED, "reason" => "proxy_state_error");
+            Ok(())
+        }
     }
 }
 

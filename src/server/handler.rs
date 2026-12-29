@@ -26,8 +26,9 @@ use super::client::Client;
 /// Outcome of a handler invocation.
 #[derive(Debug)]
 pub enum HandlerResult {
-    /// Send the supplied reply (after the server seals it with the
-    /// matching request's Authenticator and the client's shared
+    /// Send the supplied reply (after the server echoes any inbound
+    /// `Proxy-State` attributes per RFC 2865 §5.33 and seals it with
+    /// the matching request's Authenticator and the client's shared
     /// secret).
     Reply(Reply),
     /// Intentional silent discard — no reply is generated. RFC 2865 §3
