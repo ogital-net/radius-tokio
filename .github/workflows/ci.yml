@@ -132,15 +132,22 @@ jobs:
 
       # Default features only first — fast, no bindgen, no cmake on the
       # crypto path, exercises the dependency-light public API.
+      # MSRV (1.83) applies to the library crates themselves, not
+      # dev-dependencies or examples (which may require newer Rust /
+      # edition 2024 for patched versions like rusqlite 0.44), so the
+      # MSRV cell verifies library builds while stable runs the full
+      # test suites.
       - name: Build (default features)
         run: cargo ${{ steps.channel.outputs.flag }} build --workspace --locked
       - name: Test (default features)
+        if: matrix.toolchain == 'stable'
         run: cargo ${{ steps.channel.outputs.flag }} test --workspace --locked
 
       # Then the full matrix (radsec + every vendor dictionary).
       - name: Build (all features)
         run: cargo ${{ steps.channel.outputs.flag }} build --workspace --all-features --locked
       - name: Test (all features)
+        if: matrix.toolchain == 'stable'
         run: cargo ${{ steps.channel.outputs.flag }} test --workspace --all-features --locked
 
   features:

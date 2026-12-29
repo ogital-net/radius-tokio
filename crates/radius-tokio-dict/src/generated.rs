@@ -72,9 +72,9 @@ mod tests {
         use crate::typed::{TlvAttr, WInteger};
         // Compile-time check: the generated const exists with the
         // right shape and is reachable from the public path.
-        const _MASK: TlvAttr<WInteger> = super::rfc::attrs::IPV6_6RD_IPV4MASKLEN;
-        assert_eq!(_MASK.parent, 173);
-        assert_eq!(_MASK.child, 1);
+        const MASK: TlvAttr<WInteger> = super::rfc::attrs::IPV6_6RD_IPV4MASKLEN;
+        assert_eq!(MASK.parent, 173);
+        assert_eq!(MASK.child, 1);
     }
 
     /// Vendor-block TLV: Ruckus PEN 25053 vendor-type 146 is `tlv`,
@@ -84,9 +84,9 @@ mod tests {
     #[test]
     fn ruckus_vsa_tlv_children_have_typed_handles() {
         use crate::typed::{VsaTlvAttr, WText};
-        const _NAME: VsaTlvAttr<WText> = super::ruckus::attrs::RUCKUS_TC_NAME_QUOTA;
-        assert_eq!(_NAME.vendor, 25053);
-        assert_eq!(_NAME.parent, 146);
-        assert_eq!(_NAME.child, 1);
+        const NAME: VsaTlvAttr<WText> = super::ruckus::attrs::RUCKUS_TC_NAME_QUOTA;
+        assert_eq!(NAME.vendor, 25053);
+        assert_eq!(NAME.parent, 146);
+        assert_eq!(NAME.child, 1);
     }
 }

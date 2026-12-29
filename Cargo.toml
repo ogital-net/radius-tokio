@@ -17,7 +17,6 @@ edition = "2021"
 rust-version = "1.83"
 license = "BSD-2-Clause"
 repository = "https://github.com/ogital-net/radius-tokio"
-homepage = "https://github.com/ogital-net/radius-tokio"
 
 # Centralized dependency versions. External crates pin their version
 # here; members reference them with `dep.workspace = true` and may
@@ -220,7 +219,7 @@ arc-swap = "1"
 # which demonstrates wrapping a blocking-I/O backend with
 # `CachedStore` + `tokio::task::spawn_blocking`. Example-only; the
 # library itself never depends on it.
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 [[example]]
 name = "udp_client"
