@@ -8,6 +8,15 @@ use super::{authenticator, message_authenticator};
 ///
 /// Access-Reject is a successful exchange, not a transport error. Inspect
 /// `code()` to distinguish Accept, Reject, and Challenge outcomes.
+///
+/// # Message-Authenticator policy
+///
+/// All responses except `Accounting-Response` paired with an
+/// `Accounting-Request` must carry a valid `Message-Authenticator`
+/// (RFC 3579 §3.2 / `BlastRADIUS` defense). Note that this includes
+/// `Status-Server` responses (`Access-Accept` and `Accounting-Response`),
+/// which is stricter than legacy servers that omit `Message-Authenticator`
+/// on `Status-Server` replies per RFC 5997 §5.2 examples.
 #[derive(Debug)]
 pub struct Response {
     header: Header,

@@ -60,7 +60,8 @@ use std::sync::Arc;
 
 use radius_tokio::dict::rfc::attrs;
 use radius_tokio::server::{
-    Client, ClientStore, Handler, HandlerResult, IpCidr, Request, Server, StaticClients,
+    Client, ClientStore, Handler, HandlerResult, IpCidr, ListenerRole, Request, Server,
+    StaticClients,
 };
 use radius_tokio::tls::{PeerCertificate, TlsContext};
 use radius_tokio::Code;
@@ -71,12 +72,18 @@ struct AcceptAll;
 
 impl Handler for AcceptAll {
     fn handle(&self, request: Request<'_>) -> impl Future<Output = HandlerResult> + Send {
-        if request.code() != Code::ACCESS_REQUEST {
-            return std::future::ready(HandlerResult::Drop);
-        }
-        let mut reply = request.reply(Code::ACCESS_ACCEPT);
-        reply.add(attrs::SESSION_TIMEOUT, 3600u32).unwrap();
-        std::future::ready(HandlerResult::Reply(reply))
+        let result = match request.code() {
+            Code::ACCESS_REQUEST => {
+                let mut reply = request.reply(Code::ACCESS_ACCEPT);
+                reply.add(attrs::SESSION_TIMEOUT, 3600u32).unwrap();
+                HandlerResult::Reply(reply)
+            }
+            Code::ACCOUNTING_REQUEST => {
+                HandlerResult::Reply(request.reply(Code::ACCOUNTING_RESPONSE))
+            }
+            _ => HandlerResult::Drop,
+        };
+        std::future::ready(result)
     }
 }
 
@@ -149,15 +156,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // RadSec table: two known peers, keyed by the hostname their
     // cert presents (matched against the leaf's SAN dNSName via
-    // `PeerCertificate::matches_hostname`).
+    // `PeerCertificate::matches_hostname`). RFC 6614 §2.3 specifies
+    // the fixed packet secret `"radsec"` for RADIUS-over-TLS peers
+    // (which `radius_tokio::client::RadsecClient` and standard
+    // proxies such as `radsecproxy` use by default).
     let mut radsec_clients_by_name = HashMap::new();
     radsec_clients_by_name.insert(
         "ap-edge-01.example.com".to_string(),
-        Arc::new(Client::new(b"radsec-secret-edge-01".as_slice())),
+        Arc::new(Client::new(b"radsec".as_slice())),
     );
     radsec_clients_by_name.insert(
         "ap-edge-02.example.com".to_string(),
-        Arc::new(Client::new(b"radsec-secret-edge-02".as_slice())),
+        Arc::new(Client::new(b"radsec".as_slice())),
     );
 
     let store = MixedStore {
@@ -175,7 +185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clients(store)
         .handler(AcceptAll)
         .listen_udp("0.0.0.0:1812".parse().unwrap()) // auth
-        .listen_udp("0.0.0.0:1813".parse().unwrap()) // acct
+        .listen_udp_with("0.0.0.0:1813".parse().unwrap(), ListenerRole::Acct) // acct
         .listen_radsec("0.0.0.0:2083".parse().unwrap(), tls)
         .build()?;
 

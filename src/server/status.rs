@@ -27,11 +27,12 @@
 //!
 //! # Security
 //!
-//! RFC 5997 §6 makes Message-Authenticator mandatory on both
-//! request and reply. The receive pipeline enforces this
+//! RFC 5997 §6 makes Message-Authenticator mandatory on
+//! Status-Server requests. The receive pipeline enforces this
 //! independently of [`crate::server::Client::require_message_authenticator`]
 //! — a Status-Server packet without a valid M-A is silently
-//! dropped, full stop.
+//! dropped, full stop. Outbound replies also carry
+//! Message-Authenticator unconditionally via [`Reply`].
 
 use std::net::SocketAddr;
 use std::sync::Arc;

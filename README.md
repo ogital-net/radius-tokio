@@ -171,7 +171,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use radius_tokio::server::{
-    Client, Handler, HandlerResult, IpCidr, Request, Server, StaticClients,
+    Client, Handler, HandlerResult, IpCidr, ListenerRole, Request, Server, StaticClients,
 };
 use radius_tokio::{AttributesView, Code};
 use radius_tokio::dict::rfc::attrs;
@@ -180,16 +180,21 @@ struct MyApp;
 
 impl Handler for MyApp {
     async fn handle(&self, request: Request<'_>) -> HandlerResult {
-        if request.code() != Code::ACCESS_REQUEST {
-            return HandlerResult::Drop;
-        }
-        // `AttributesView` exposes zero-copy accessors that borrow
-        // straight from the inbound buffer.
-        let _user = request.user_name().unwrap_or_default();
+        match request.code() {
+            Code::ACCESS_REQUEST => {
+                // `AttributesView` exposes zero-copy accessors that borrow
+                // straight from the inbound buffer.
+                let _user = request.user_name().unwrap_or_default();
 
-        let mut reply = request.reply(Code::ACCESS_ACCEPT);
-        reply.add(attrs::SESSION_TIMEOUT, 3600u32).unwrap();
-        HandlerResult::Reply(reply)
+                let mut reply = request.reply(Code::ACCESS_ACCEPT);
+                reply.add(attrs::SESSION_TIMEOUT, 3600u32).unwrap();
+                HandlerResult::Reply(reply)
+            }
+            Code::ACCOUNTING_REQUEST => {
+                HandlerResult::Reply(request.reply(Code::ACCOUNTING_RESPONSE))
+            }
+            _ => HandlerResult::Drop,
+        }
     }
 }
 
@@ -203,8 +208,8 @@ async fn main() -> std::io::Result<()> {
     let server = Server::builder()
         .clients(store)
         .handler(MyApp)
-        .listen_udp("0.0.0.0:1812".parse().unwrap())   // auth
-        .listen_udp("0.0.0.0:1813".parse().unwrap())   // acct
+        .listen_udp("0.0.0.0:1812".parse().unwrap())                         // auth
+        .listen_udp_with("0.0.0.0:1813".parse().unwrap(), ListenerRole::Acct) // acct
         .build()?;
 
     server.run().await
