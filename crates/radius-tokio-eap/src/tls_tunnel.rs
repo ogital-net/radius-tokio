@@ -193,12 +193,21 @@ impl TlsTunnel {
     /// Drain ciphertext from libssl's wbio into the outbound
     /// fragment buffer.
     ///
+    /// If a multi-fragment outbound message is already partially
+    /// transmitted (`tx_offset > 0`), this is a no-op: the first
+    /// fragment has already advertised `pending_tx.len()` on the
+    /// wire, so we must finish draining the current message before
+    /// pulling any subsequent ciphertext from libssl.
+    ///
     /// `pending_output` borrows directly from the BIO's internal
     /// buffer (no copy), and `consume_output` only runs once the
     /// slice has been appended — NLL drops the borrow at the
     /// `extend_from_slice` call, so the borrow checker is happy
     /// with the back-to-back access.
     pub fn refill_pending_tx(&mut self) -> Result<(), Error> {
+        if self.tx_offset > 0 {
+            return Ok(());
+        }
         loop {
             let chunk = self.tls.pending_output();
             if chunk.is_empty() {
@@ -293,4 +302,76 @@ pub(crate) fn start_frame() -> Vec<u8> {
 /// still mid-fragmentation.
 pub(crate) fn ack_frame() -> Vec<u8> {
     vec![0u8]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use radius_tokio::pki::{CertificateAuthority, SubjectAltName};
+    use radius_tokio::tls::TlsContext;
+
+    use super::*;
+
+    fn test_server_context() -> TlsContext {
+        let ca = CertificateAuthority::new("radius-tokio-tls-tunnel-test-ca").unwrap();
+        let server = ca
+            .issue_server(
+                "radius.test",
+                &[SubjectAltName::Ip(IpAddr::V4(Ipv4Addr::LOCALHOST))],
+            )
+            .unwrap();
+        TlsContext::server_without_client_auth(&server.chain_pem, &server.key_pem).unwrap()
+    }
+
+    #[test]
+    fn refill_pending_tx_preserves_in_progress_fragmentation() {
+        let ctx = test_server_context();
+        let mut tunnel = TlsTunnel::new(&ctx, 100).unwrap();
+        let payload: Vec<u8> = (0u8..250).collect();
+        tunnel.pending_tx = payload.clone();
+
+        let mut reassembler = Reassembler::new();
+
+        // Fragment 1: L|M with total_length = 250, bytes 0..100.
+        let frag1 = tunnel.emit_next_outbound_fragment();
+        let f1 = Frame::parse(&frag1).unwrap();
+        assert!(f1.flags.length_included());
+        assert!(f1.flags.more_fragments());
+        assert_eq!(f1.total_length, Some(250));
+        assert_eq!(f1.payload, &payload[..100]);
+        assert!(!reassembler.push(&f1).unwrap());
+        assert!(tunnel.has_pending_tx());
+
+        // Calling refill_pending_tx() on a peer ACK must not rewind tx_offset.
+        tunnel.refill_pending_tx().unwrap();
+        assert_eq!(tunnel.tx_offset, 100);
+
+        // Fragment 2: M only (no L), bytes 100..200.
+        let frag2 = tunnel.emit_next_outbound_fragment();
+        let f2 = Frame::parse(&frag2).unwrap();
+        assert!(!f2.flags.length_included());
+        assert!(f2.flags.more_fragments());
+        assert_eq!(f2.total_length, None);
+        assert_eq!(f2.payload, &payload[100..200]);
+        assert!(!reassembler.push(&f2).unwrap());
+        assert!(tunnel.has_pending_tx());
+
+        tunnel.refill_pending_tx().unwrap();
+        assert_eq!(tunnel.tx_offset, 200);
+
+        // Fragment 3: final fragment (no L, no M), bytes 200..250.
+        let frag3 = tunnel.emit_next_outbound_fragment();
+        let f3 = Frame::parse(&frag3).unwrap();
+        assert!(!f3.flags.length_included());
+        assert!(!f3.flags.more_fragments());
+        assert_eq!(f3.total_length, None);
+        assert_eq!(f3.payload, &payload[200..250]);
+        assert!(reassembler.push(&f3).unwrap());
+        assert!(!tunnel.has_pending_tx());
+        assert_eq!(tunnel.tx_offset, 0);
+        assert_eq!(tunnel.pending_tx, [] as [u8; 0]);
+
+        assert_eq!(reassembler.take(), payload);
+    }
 }
