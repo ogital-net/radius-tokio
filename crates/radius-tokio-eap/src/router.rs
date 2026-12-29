@@ -384,6 +384,15 @@ where
         let Some(mut session) = self.store.take(id).await else {
             return Ok(Dispatch::Drop);
         };
+        if let Some(expected_id) = session.expected_eap_id {
+            if peer_id != expected_id {
+                // RFC 3748 §4.1 / §5.3: silently discard responses whose
+                // Identifier does not match the outstanding Request,
+                // keeping the live session intact for the real reply.
+                self.store.insert(id, session).await;
+                return Ok(Dispatch::Drop);
+            }
+        }
 
         // EAP-Nak fallback: peer didn't want the offered method
         // and listed alternatives. Pivot to the first registered
@@ -883,6 +892,51 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(d, Dispatch::Reject { .. }));
+    }
+
+    #[tokio::test]
+    async fn dispatch_discards_mismatched_response_and_nak_identifiers_preserving_session() {
+        let handler = handler_for(build_router(EapType::PEAP, true));
+        let id_pkt = make_packet(1, EapTypeRT::IDENTITY, b"alice");
+        let (state, expected_id) = match handler
+            .dispatch(None, &id_pkt, Some(b"alice".to_vec()))
+            .await
+            .unwrap()
+        {
+            Dispatch::Challenge {
+                state,
+                eap_identifier,
+                ..
+            } => (state, eap_identifier),
+            other => panic!("expected Challenge, got {:?}", DispatchTag::of(&other)),
+        };
+
+        // Mismatched method response is silently discarded.
+        let wrong_method = make_packet(expected_id.wrapping_add(1), EapType::PEAP, b"stale");
+        let d = handler
+            .dispatch(Some(state), &wrong_method, None)
+            .await
+            .unwrap();
+        assert!(matches!(d, Dispatch::Drop));
+
+        // Mismatched Nak is also silently discarded without pivoting or retiring state.
+        let wrong_nak = make_packet(
+            expected_id.wrapping_add(2),
+            EapTypeRT::NAK,
+            &[EapType::MD5_CHALLENGE.0],
+        );
+        let d = handler
+            .dispatch(Some(state), &wrong_nak, None)
+            .await
+            .unwrap();
+        assert!(matches!(d, Dispatch::Drop));
+
+        // Matching response still advances and completes the preserved session.
+        let valid = make_packet(expected_id, EapType::PEAP, b"ok");
+        assert!(matches!(
+            handler.dispatch(Some(state), &valid, None).await.unwrap(),
+            Dispatch::Accept { .. }
+        ));
     }
 
     // Tiny helper so panic messages on the variant-mismatch paths

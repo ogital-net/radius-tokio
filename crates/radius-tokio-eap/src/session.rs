@@ -76,6 +76,12 @@ pub struct Session<M: EapMethod> {
     /// consecutive requests so the peer can pair its response with
     /// the right outstanding request.
     pub next_eap_id: u8,
+    /// EAP `Identifier` byte of the currently outstanding
+    /// server-issued `EAP-Request`, if any. Per RFC 3748 §4.1, an
+    /// inbound `EAP-Response` whose Identifier does not match this
+    /// value is silently discarded without advancing or retiring
+    /// the session.
+    pub expected_eap_id: Option<u8>,
     /// Identity the peer asserted in `EAP-Response/Identity`, if
     /// the handler captured it. Surfaced verbatim — the handler
     /// doesn't try to normalize it.
@@ -96,6 +102,7 @@ impl<M: EapMethod> Session<M> {
         Self {
             method,
             next_eap_id: 1,
+            expected_eap_id: None,
             peer_identity: None,
             tried_types: Vec::new(),
         }

@@ -250,6 +250,7 @@ where
             if eap_id == peer_eap_id {
                 eap_id = session.allocate_eap_id();
             }
+            session.expected_eap_id = Some(eap_id);
             // Inform the method of the id we just stamped on its
             // outbound Request so methods like EAP-MD5 (whose
             // response is `MD5(eap_id || password || challenge)`)
@@ -372,6 +373,15 @@ where
         let Some(mut session) = self.store.take(id).await else {
             return Ok(Dispatch::Drop);
         };
+        if let Some(expected_id) = session.expected_eap_id {
+            if peer_id != expected_id {
+                // RFC 3748 §4.1: silently discard responses whose
+                // Identifier does not match the outstanding Request,
+                // keeping the live session intact for the real reply.
+                self.store.insert(id, session).await;
+                return Ok(Dispatch::Drop);
+            }
+        }
         let method_typ = session.method.typ();
         if pkt.typ() != Some(method_typ) {
             // Wrong method type (most commonly EAP-Nak). Terminate.
@@ -530,5 +540,98 @@ mod tests {
             };
             assert_eq!(peer_identity, authenticated);
         }
+    }
+
+    struct CountingMethod {
+        steps: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl EapMethod for CountingMethod {
+        fn typ(&self) -> EapType {
+            EapType::MD5_CHALLENGE
+        }
+
+        fn start<'a>(&'a mut self, _: &'a [u8]) -> MethodFuture<'a> {
+            Box::pin(async { Ok(MethodOutcome::Continue(b"chal".to_vec())) })
+        }
+
+        fn step<'a>(&'a mut self, _: &'a [u8], _: &'a [u8]) -> MethodFuture<'a> {
+            self.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async {
+                Ok(MethodOutcome::Success {
+                    msk: vec![],
+                    emsk: vec![],
+                })
+            })
+        }
+    }
+
+    struct CountingFactory {
+        steps: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl MethodFactory for CountingFactory {
+        type Method = CountingMethod;
+
+        fn create(&self) -> Result<Self::Method, crate::Error> {
+            Ok(CountingMethod {
+                steps: Arc::clone(&self.steps),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn mismatched_response_identifier_is_silently_discarded_without_losing_session() {
+        let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handler = EapHandler::new(CountingFactory {
+            steps: Arc::clone(&steps),
+        });
+
+        let mut id_resp = Vec::new();
+        eap::write_response(&mut id_resp, 10, EapType::IDENTITY, b"alice").unwrap();
+        let Dispatch::Challenge {
+            eap_identifier,
+            state,
+            ..
+        } = handler
+            .dispatch(None, &id_resp, Some(b"alice".to_vec()), &[])
+            .await
+            .unwrap()
+        else {
+            panic!("expected challenge");
+        };
+
+        // Wrong EAP identifier must be silently dropped without
+        // invoking step() or discarding the stored session.
+        let mut wrong_resp = Vec::new();
+        eap::write_response(
+            &mut wrong_resp,
+            eap_identifier.wrapping_add(1),
+            EapType::MD5_CHALLENGE,
+            b"resp",
+        )
+        .unwrap();
+        let dropped = handler
+            .dispatch(Some(state), &wrong_resp, None, &[])
+            .await
+            .unwrap();
+        assert!(matches!(dropped, Dispatch::Drop));
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // The real response with the matching identifier still succeeds.
+        let mut right_resp = Vec::new();
+        eap::write_response(
+            &mut right_resp,
+            eap_identifier,
+            EapType::MD5_CHALLENGE,
+            b"resp",
+        )
+        .unwrap();
+        let accepted = handler
+            .dispatch(Some(state), &right_resp, None, &[])
+            .await
+            .unwrap();
+        assert!(matches!(accepted, Dispatch::Accept { .. }));
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
