@@ -156,11 +156,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        features: ["", "server", "client", "tls", "server,radsec", "client,radsec", "client,radsec,tracing,metrics", "client,radsec,dict-rfc,fast-md5"]
+        features: ["", "server", "client", "tls", "server,radsec", "client,radsec", "server,dtls", "client,dtls", "server,radsec,dtls", "client,radsec,tracing,metrics", "client,dtls,tracing,metrics", "client,radsec,dict-rfc,fast-md5"]
     steps:
       - uses: actions/checkout@v4
       - name: Install TLS build dependencies
-        if: contains(matrix.features, 'tls') || contains(matrix.features, 'radsec')
+        if: contains(matrix.features, 'tls') || contains(matrix.features, 'radsec') || contains(matrix.features, 'dtls')
         run: sudo apt-get update && sudo apt-get install -y cmake clang libclang-dev
       - uses: dtolnay/rust-toolchain@stable
         with:

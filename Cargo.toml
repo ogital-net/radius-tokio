@@ -75,7 +75,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Async RADIUS client and server library with UDP and RadSec support"
+description = "Async RADIUS client and server library with UDP, RadSec, and DTLS support"
 keywords = ["radius", "aaa", "networking", "tokio"]
 categories = ["network-programming", "asynchronous"]
 # Allow-list of files shipped in the published crate. Anything not
@@ -296,6 +296,10 @@ required-features = ["server"]
 [[test]]
 name = "radsec_e2e"
 required-features = ["server", "radsec"]
+
+[[test]]
+name = "dtls_e2e"
+required-features = ["server", "dtls"]
 
 [[test]]
 name = "status_server"

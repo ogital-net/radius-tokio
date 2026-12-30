@@ -30,9 +30,9 @@ client exchanges does not add proxy routing or automatic upstream pools.
 
 Plain RADIUS over TCP without TLS. RFC 6613 section 2.6.4 itself warns
 "this transport SHOULD NOT be used for production deployments";
-RFC 6614 (RADIUS/TLS) and the planned RFC 7360 RADIUS/DTLS support
-cover every operational case where TCP framing matters, with the
-secrecy and authentication TCP-alone is missing.
+RFC 6614 (RADIUS/TLS) and RFC 7360 (RADIUS/DTLS) cover every
+operational case where stream or datagram transport security matters,
+with the secrecy and authentication TCP-alone is missing.
 
 ### Status-Client (code 13, RFC 5997)
 

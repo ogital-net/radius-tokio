@@ -13,16 +13,6 @@ docs.
 
 ## Transport
 
-### RADIUS/DTLS (RFC 7360)
-
-Datagram-secured RADIUS over UDP. Same wire layout as plain RADIUS but
-each packet rides inside a DTLS record; shares the certificate /
-trust-anchor plumbing already in `src/crypto/tls.rs` and `src/crypto/pki.rs`.
-Sits alongside `server::radsec` (RADIUS/TLS over TCP, RFC 6614) as
-the second transport that lets operators retire the static shared
-secret. Open design questions: cookie / `HelloVerifyRequest` policy,
-fragment cache lifetime, ID-space sharing with the plain UDP listener.
-
 ### PROXY protocol v2 ingress
 
 PROXY protocol v2 header parsing at accept time on both UDP and

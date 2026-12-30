@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- RADIUS/DTLS (RFC 7360) client (`client::DtlsClient`) and server
+	(`ServerBuilder::listen_dtls`, `listen_dtls_with`, `ClientStore::admit_dtls`,
+	`ClientStore::lookup_dtls_by_cert`, `Server::dtls_revoker`, and
+	`StatusTransport::Dtls`) under the `dtls` Cargo feature.
+- Packet-preserving DTLS 1.2 wrappers (`tls::DtlsContext` and
+	`tls::DtlsConnection`) backed by custom datagram memory BIOs, explicit
+	handshake MTU control, and flight retransmission timers.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

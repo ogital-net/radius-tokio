@@ -12,12 +12,12 @@ their own Tokio runtime. The source tree mirrors that split:
 - `src/codec/` - zero-copy wire decode, typed attribute encode, reply
   sealing, outgoing request builders, and verified response views. No I/O.
 - `src/exchange.rs` - shared pending-exchange registry and identifier leases.
-- `src/transport/` - outgoing UDP socket and shared async TLS/framing.
-- `src/client/` - public client API and multiplexed RadSec connection driver.
+- `src/transport/` - outgoing UDP socket and shared async TLS/DTLS drivers.
+- `src/client/` - public client API and multiplexed RadSec/DTLS drivers.
 - `src/crypto/` - safe wrappers over `aws-lc-sys` for MD5, HMAC-MD5,
-  HMAC-SHA*, AES, DES, RNG, and the RadSec `SSL` layer. Every
+  HMAC-SHA*, AES, DES, RNG, and the TLS/DTLS `SSL` layer. Every
   `unsafe` block is FFI-only and carries a `// SAFETY:` comment.
-- `src/server/` - transport (UDP, RadSec/TCP+TLS), admission gating,
+- `src/server/` - transport (UDP, RadSec/TCP+TLS, RADIUS/DTLS), admission gating,
   dedup + retransmit cache, dispatch pipeline, CoA originator,
   Status-Server responder, graceful shutdown.
 - `src/auth/` - PAP / CHAP / MS-CHAPv2 / EAP-MD5 helpers that
@@ -40,7 +40,7 @@ see [`BENCHMARKS.md`](BENCHMARKS.md).
 ## Development prerequisites
 
 - Rust **1.83** or later (declared in `rust-version` in each `Cargo.toml`).
-- Native build deps for `aws-lc-sys` when `tls` or `radsec` is on:
+- Native build deps for `aws-lc-sys` when `tls`, `radsec`, or `dtls` is on:
   - **Linux:** `cmake`, `clang`, `libclang-dev`
   - **macOS:** `cmake` (via Homebrew)
   - **Windows:** `cmake` (preinstalled on `windows-latest`) + NASM
@@ -167,9 +167,11 @@ server runtime.
   in each file).
 - Integration tests live in `tests/` and `crates/radius-tokio-eap/tests/`.
   The suites that drive external RADIUS tooling (`radclient_e2e`,
-  `radsec_e2e`, `eapol_test_*`) self-skip when the corresponding binaries
+  `radsec_e2e`, `dtls_e2e`, `eapol_test_*`) self-skip when the binaries
   are not on `PATH`, so the suite stays green on developer machines
-  without `freeradius` / `radsecproxy` / `eapol_test` installed.
+  without `freeradius` / `radsecproxy` / `eapol_test` installed. The DTLS
+  proxy test also requires a `radsecproxy` build that lists `DTLS` in
+  `radsecproxy -v`.
 - Benchmarks use Criterion (plus a standalone UDP load harness in
   `benches/server_udp.rs`) and live in `benches/`.
 

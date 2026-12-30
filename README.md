@@ -1,14 +1,14 @@
 # radius-tokio
 
 An async RADIUS client and server library for Rust on top of Tokio,
-with UDP and mutually authenticated RadSec. Enable either role or both;
-they share the wire codec, crypto, dictionaries, and TLS transport.
-The crate is meant to be embedded: there is no `main`, config file, or
-daemonization. Server applications construct a `Server` with two traits
-(`ClientStore` and `Handler`) and drive it from their own runtime.
-The library handles the wire-level work - decoding, deduplication,
-authenticator verification, reply sealing, RadSec mTLS - and stays
-out of the policy layer.
+with UDP, RadSec (TLS), and RADIUS/DTLS. Enable either role or both;
+they share the wire codec, crypto, dictionaries, and TLS/DTLS
+transports. The crate is meant to be embedded: there is no `main`,
+config file, or daemonization. Server applications construct a `Server`
+with two traits (`ClientStore` and `Handler`) and drive it from their
+own runtime. The library handles the wire-level work - decoding,
+deduplication, authenticator verification, reply sealing, mTLS - and
+stays out of the policy layer.
 
 EAP method termination lives in a companion crate,
 [`radius-tokio-eap`](https://github.com/ogital-net/radius-tokio/tree/main/crates/radius-tokio-eap),
@@ -25,6 +25,7 @@ EAP-TLS, EAP-MD5, and bare EAP-MSCHAPv2.
 |                  radius-tokio Server                 |
 |  - UDP listeners (auth: 1812, acct: 1813)            |
 |  - TCP+TLS listener for RadSec (2083)                |
+|  - UDP+DTLS listener for RADIUS/DTLS (2083)          |
 |  - Request dedup + reply retransmit cache            |
 |  - Authenticator + Message-Authenticator validation  |
 +----+--------------+--------------+-------------------+
@@ -38,10 +39,10 @@ EAP-TLS, EAP-MD5, and bare EAP-MSCHAPv2.
 
 ## Status
 
-`0.2`. The wire codec, deduplication pipeline, UDP and RadSec listeners,
-UDP and RadSec clients, CoA originator, Status-Server responder, and EAP
-method drivers are implemented. Breaking API changes may occur before
-`1.0`.
+`0.2`. The wire codec, deduplication pipeline, UDP and RadSec listeners
+and clients, CoA originator, Status-Server responder, and EAP method
+drivers are implemented. RADIUS/DTLS listeners and clients are available
+in the development tree. Breaking API changes may occur before `1.0`.
 
 ## Supported RFCs
 
@@ -62,6 +63,7 @@ method drivers are implemented. Breaking API changes may occur before
 | RFC 5281 | EAP-TTLS v0                                   | `radius-tokio-eap`    |
 | RFC 5997 | Status-Server                                 | implemented           |
 | RFC 6614 | RADIUS over TLS (RadSec)                      | implemented           |
+| RFC 7360 | RADIUS over DTLS                              | implemented           |
 | RFC 7542 | NAI (`user@realm` parsing)                    | implemented           |
 | RFC 8044 / 6158 | Data type guidance                     | dict types            |
 
@@ -107,12 +109,15 @@ match response.code() {
 For RadSec, construct `tls::TlsContext::client(client_chain, private_key,
 server_ca_bundle)`, then call `RadsecClient::connect(endpoint, &context,
 expected_server_name, config).await` and `client.send(request).await`.
-The client requires a matching DNS/IP SAN, sends SNI for DNS names, and
-never falls back to Common Name or an unverified TLS connection.
+For RADIUS/DTLS, construct `tls::DtlsContext::client(...)` and call
+`DtlsClient::connect(endpoint, &context, expected_server_name, config).await`.
+Both clients require a matching DNS/IP SAN, send SNI for DNS names, and
+never fall back to Common Name or unverified connections.
 See the runnable
-[UDP](https://github.com/ogital-net/radius-tokio/blob/main/examples/udp_client.rs)
+[UDP](https://github.com/ogital-net/radius-tokio/blob/main/examples/udp_client.rs),
+[RadSec](https://github.com/ogital-net/radius-tokio/blob/main/examples/radsec_client.rs),
 and
-[RadSec](https://github.com/ogital-net/radius-tokio/blob/main/examples/radsec_client.rs)
+[DTLS](https://github.com/ogital-net/radius-tokio/blob/main/examples/dtls_client.rs)
 examples for credential configuration.
 
 Requests support Access, Accounting, Status-Server, CoA, and Disconnect.
@@ -144,19 +149,22 @@ if response.code() == Code::ACCESS_ACCEPT {
 
 Microsoft vendor type 16 is Send-Key; type 17 is Recv-Key. No dictionary
 feature is required for these explicit handles. Use the UDP exchange's
-shared secret, or `b"radsec"` for RadSec. Returned keys are `ZeroizingBytes`
-and are scrubbed on drop. MPPE decryption is not an integrity check and
-cannot reliably detect a wrong secret on its own.
+shared secret, `b"radsec"` for RadSec, or `b"radius/dtls"` for
+RADIUS/DTLS. Returned keys are `ZeroizingBytes` and are scrubbed on
+drop. MPPE decryption is not an integrity check and cannot reliably
+detect a wrong secret on its own.
 
-UDP retries resend identical bytes, except `Status-Server` retries,
-which send a fresh probe with a new Identifier and Request Authenticator
-per RFC 5997 section 4.1. RadSec uses a persistent multiplexed
-connection and never retransmits or automatically reconnects/replays a
-request. Cancellation may finish an already-started write; a timeout or
-disconnect does not prove that the server did not process the request.
-Reconnect explicitly and decide whether replay is safe for the operation.
-Call `RadsecClient::close().await` for best-effort close-notify.
-Incoming CoA/Disconnect requests receive NAK with Error-Cause 406
+UDP and DTLS retries resend identical RADIUS bytes (with DTLS wrapping
+each retry in a fresh DTLS record per RFC 7360 section 5), except
+`Status-Server` retries, which send a fresh probe with a new Identifier
+and Request Authenticator per RFC 5997 section 4.1. RadSec uses a
+persistent multiplexed TCP connection and never retransmits or
+automatically reconnects/replays a request. Cancellation may finish an
+already-started write; a timeout or disconnect does not prove that the
+server did not process the request. Reconnect explicitly and decide
+whether replay is safe for the operation. Call `RadsecClient::close().await`
+or `DtlsClient::close().await` for best-effort `close_notify`. Incoming
+CoA/Disconnect requests receive NAK with Error-Cause 406
 (Unsupported-Extension); there is no client-side session-control handler.
 
 Access, Status, and dynamic-authorization replies require a valid
@@ -237,6 +245,9 @@ to `lookup_udp` on a bounded task. Never block the receive loop on I/O.
 | `max_pending_udp_lookups` | 32 per listener | Drop additional unresolved datagrams, including single-flight waiters. Warm clients can still proceed. |
 | `max_in_flight_udp` | 1,024 per listener | Drop excess admitted packets before starting a handler. |
 | `max_in_flight_radsec_per_connection` | 8 per connection | Pause TLS reads until a request completes. Set to 1 for ordered handlers and replies. |
+| `max_dtls_sessions` | 4,096 per listener | Drop new `ClientHello` datagrams without evicting active sessions. |
+| `max_pending_dtls_handshakes` | 256 per listener | Drop excess half-open `ClientHello` datagrams before allocating `SSL` state. |
+| `max_in_flight_dtls_per_session` | 8 per session | Drop excess packets on that session without closing it. |
 | `dedup_cache_bytes` | 64 MiB per listener | Drop new requests before handler work. Keep unexpired replies available for retransmissions. |
 
 Size lookup concurrency for the database connections available **across
@@ -247,8 +258,9 @@ database work in the pool and set query deadlines there. Shutdown cancels
 unresolved UDP lookups and drains admitted handlers; a blocking query
 already running in `spawn_blocking` cannot be cancelled. See the
 [SQLite example](https://github.com/ogital-net/radius-tokio/blob/main/examples/sqlite_clients.rs).
-RadSec pre-handshake admission is still inline: use a cheap local check
-and put expensive authorization in `lookup_radsec_by_cert`.
+RadSec and DTLS pre-handshake admission remain inline: use a cheap local
+check and put expensive authorization in `lookup_radsec_by_cert` /
+`lookup_dtls_by_cert`.
 
 **Reply cache sizing.** Keep `dedup_ttl` (default 30 s) long enough for
 the NAS retry window. Budget the unique replies in that window at their
@@ -323,6 +335,7 @@ for attr in request.attributes_iter().flatten() {
 |-------------------------------|-----------------------------------------------------|
 | `udp_client.rs`               | PAP authentication using the UDP client.           |
 | `radsec_client.rs`            | PAP authentication over mutually authenticated TLS. |
+| `dtls_client.rs`              | PAP authentication over mutually authenticated DTLS.|
 | `routing_dispatcher.rs`       | Routing on `Service-Type` / VSA via `CodeRouter`.   |
 | `mutable_clients.rs`          | Runtime-mutable in-memory `ClientStore`.            |
 | `sqlite_clients.rs`           | SQLite-backed `ClientStore` behind `CachedStore`.   |
@@ -370,10 +383,11 @@ under `crates/radius-tokio-eap/tests/`.
 |-------------------|---------|-----------------------------------------------------|
 | `server`          | yes     | Server runtime, handler-facing auth helpers, and compatible CoA originator API. |
 | `client`          | no      | Outgoing requests, verified responses, and UDP client. |
-| `tls`             | no      | Shared memory-BIO TLS and PKI, without RadSec socket I/O. |
+| `tls`             | no      | Shared memory-BIO TLS, packet-BIO DTLS, and PKI, without socket I/O. |
 | `dict-rfc`        | yes     | RFC dictionaries (small, recommended).              |
 | `fast-md5`        | yes     | Swap the MD5 block compressor from `aws-lc-sys` to the [`fast-md5`](https://crates.io/crates/fast-md5) crate (hand-written x86_64 + aarch64 assembly, portable Rust fallback, `#![no_std]`). |
-| `radsec`          | no      | RADIUS-over-TLS for enabled roles; includes `tls`. |
+| `radsec`          | no      | RADIUS-over-TLS (RFC 6614) for enabled roles; includes `tls`. |
+| `dtls`            | no      | RADIUS-over-DTLS (RFC 7360) for enabled roles; includes `tls`. |
 | `tracing`         | no      | Structured spans/events around accept and dispatch. |
 | `metrics`         | no      | Counters / histograms via the `metrics` facade.     |
 | `test-util`       | no      | `server::test_support::MockRequest` for downstream handler tests. |
@@ -381,9 +395,9 @@ under `crates/radius-tokio-eap/tests/`.
 | `dict-<vendor>`   | no      | Per-vendor VSAs: `airespace`, `aruba`, `ascend`, `cisco`, `eleven`, `fortinet`, `hp`, `juniper`, `meraki`, `microsoft`, `mikrotik`, `ruckus`, `tplink`, `wispr`. |
 
 Vendor VSA dictionaries are opt-in to keep generated code small.
-The `tls` feature (also enabled by `radsec`) pulls in `aws-lc-sys`'s `ssl` build, which
-runs `bindgen` and adds ~30s to a cold build (requires `cmake` and
-`clang`/`libclang`).
+The `tls` feature (also enabled by `radsec` and `dtls`) pulls in
+`aws-lc-sys`'s `ssl` build, which runs `bindgen` and adds ~30s to a cold
+build (requires `cmake` and `clang`/`libclang`).
 
 `fast-md5` has no native build dependency - it uses Rust inline
 assembly for x86_64 and aarch64 and a portable fallback elsewhere.
@@ -406,47 +420,54 @@ for your build.
 | `tracing`      | no      | Per-session / per-method `tracing` events.          |
 | `metrics`      | no      | Counters via the `metrics` facade.                  |
 
-## RadSec (RFC 6614)
+## RadSec (RFC 6614) and RADIUS/DTLS (RFC 7360)
 
-The RadSec client always uses the RFC 6614 legacy packet secret `radsec`;
-TLS provides confidentiality and peer authentication. Configure RadSec
-server-side `Client` records with `b"radsec"` as well. Keep UDP shared
-secrets distinct and private. Existing server APIs still allow an
-explicit secret for legacy deployments.
+`RadsecClient` uses the RFC 6614 fixed packet secret `radsec`;
+`DtlsClient` uses the RFC 7360 fixed packet secret `radius/dtls`.
+TLS/DTLS provides confidentiality and peer authentication. Configure
+server-side `Client` records with `b"radsec"` on RadSec listeners and
+`b"radius/dtls"` on DTLS listeners. Keep plain UDP shared secrets
+distinct and private. Existing server APIs still allow an explicit
+secret for legacy deployments.
 
-Enable `server` and `radsec`, then add a TLS listener to the builder.
-The pipeline for every accepted connection is:
+Enable `server` plus `radsec` and/or `dtls`, then add listeners via
+`ServerBuilder::listen_radsec` (`TlsContext::server`) or
+`ServerBuilder::listen_dtls` (`DtlsContext::server`). Both follow the
+same three-stage authorization pipeline:
 
 1. **Pre-handshake DoS gate.** `ClientStore::admit_radsec(src) -> bool`
-   is called immediately after `accept()`, before any TLS state is
-   allocated. The default returns `false` (deny all) so every
-   deployment makes a deliberate choice about its DoS exposure.
-   Override it to add a CIDR allow-list or per-IP rate limit;
-   `StaticClients` ships an override that admits any source IP
+   (after TCP `accept()`) or `ClientStore::admit_dtls(src) -> bool`
+   (after a zero-allocation `ClientHello` wire filter and pending
+   handshake cap check) runs before any `SSL` state is allocated. Both
+   default to `false` (deny all); `StaticClients` admits any source IP
    matching a configured CIDR entry.
-2. **mTLS handshake** against the listener-wide trust store passed
-   to `TlsContext::server`. libssl performs chain validation against
-   the configured CA(s); failures close the connection.
+2. **mTLS handshake** against the listener-wide trust store passed to
+   `TlsContext::server` or `DtlsContext::server`. libssl performs chain
+   validation against the configured CA(s); failures drop the session.
 3. **Post-handshake authorization.**
-   `ClientStore::lookup_radsec_by_cert(src, peer)` maps the peer's
-   leaf certificate (and source address) to a registered `Client`.
-   The store may key off Subject DN, SAN, SPKI fingerprint, source
-   IP, or any combination - `radsecproxy`'s `verifyconfcert` policy.
-   Returning `None` tears the connection down before any RADIUS
-   frame is exchanged.
+   `ClientStore::lookup_radsec_by_cert(src, peer)` or
+   `ClientStore::lookup_dtls_by_cert(src, peer)` maps the peer's leaf
+   certificate (and source address) to a registered `Client`. Returning
+   `None` closes the session before any RADIUS packet is dispatched.
 
-Long-lived connections can be torn down on revocation via
-`Server::close_connections_for(client_id)`.
+`StaticClients` uses the source IP for all three transports. It checks
+neither the certificate name nor the fingerprint when choosing a client.
+If the same IP uses multiple transports, implement `ClientStore` to
+return a separate `Client` with the right secret for each transport.
+
+Active TLS connections and DTLS sessions can be torn down on revocation
+via `Server::close_connections_for(client_id)`, `Server::radsec_revoker`,
+or `Server::dtls_revoker`.
 
 ### PKI helpers
 
 The `radius_tokio::pki` module (gated on the `tls` feature, which
-`radsec` enables) wraps `aws-lc-sys` to generate a private CA, server
-certificates, and client certificates with RFC 5280 and RFC 6614
+`radsec` and `dtls` enable) wraps `aws-lc-sys` to generate a private CA,
+server certificates, and client certificates with RFC 5280 and RFC 6614
 section 2.3 defaults:
 
 ```rust,no_run
-# #[cfg(feature = "radsec")]
+# #[cfg(feature = "tls")]
 # fn run() -> Result<(), Box<dyn std::error::Error>> {
 use radius_tokio::pki::{CertificateAuthority, SubjectAltName};
 
@@ -466,15 +487,16 @@ let nas = ca.issue_client(
     &[SubjectAltName::Ip("10.0.0.5".parse()?)],
 )?;
 
-// `server.chain_pem` + `server.key_pem` go to TlsContext::server;
-// `nas.chain_pem` + `nas.key_pem` + `ca.cert_pem()?` go to the NAS.
+// `server.chain_pem` + `server.key_pem` go to TlsContext::server or
+// DtlsContext::server; `nas.chain_pem` + `nas.key_pem` +
+// `ca.cert_pem()?` go to the NAS.
 # Ok(())
 # }
 ```
 
 No CSRs, no CRLs, no encrypted keys, no custom extensions. If you
 already run a real PKI, ignore this and feed your PEM straight to
-`TlsContext::server`.
+`TlsContext::server` or `DtlsContext::server`.
 
 ## CoA / Disconnect (RFC 5176)
 
@@ -493,7 +515,7 @@ that wraps `aws-lc-sys` directly:
 - HMAC-MD5 / MD5 - Request and Response Authenticators (RFC 2865 section 3),
   Message-Authenticator (RFC 3579 section 3.2).
 - HMAC-SHA1 / HMAC-SHA256, AES, DES, key-wrap - Tunnel-Password,
-  MS-CHAP, and the RadSec `SSL` layer.
+  MS-CHAP, and the TLS/DTLS `SSL` layer.
 - `RAND_bytes` - Request Authenticator generation.
 - `CRYPTO_memcmp` - constant-time tag comparisons; re-exported
   to consumers as `radius_tokio::ct_eq` for handler-side use.
