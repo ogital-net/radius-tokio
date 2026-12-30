@@ -298,13 +298,19 @@ where
         let radius_identifier = request.identifier();
         let req_auth: [u8; 16] = *request.authenticator();
         let secret: Arc<[u8]> = Arc::from(request.client().secret());
-        let state = request.state().and_then(SessionId::from_bytes);
+        let state = match request.state() {
+            None => Ok(None),
+            Some(bytes) => SessionId::from_bytes(bytes).map(Some).ok_or(()),
+        };
         let mut eap_buf = Vec::with_capacity(256);
         request.eap_message_into(&mut eap_buf);
         let user_name = request.user_name().map(<[u8]>::to_vec);
         let raw_attributes: Vec<u8> = request.raw_attributes().to_vec();
 
         async move {
+            let Ok(state) = state else {
+                return HandlerResult::Drop;
+            };
             let outcome = match self
                 .dispatch_round(state, &eap_buf, user_name.clone(), &raw_attributes)
                 .await
@@ -349,7 +355,107 @@ where
         }
         let peer_id = pkt.identifier();
 
-        // Identity round: pick the preferred method and start it.
+        // Continuing round: correlate against the existing session
+        // *before* checking for EAP-Response/Identity so a delayed or
+        // stray Identity packet carrying an active (or expired) State
+        // cannot bootstrap a second negotiation.
+        if let Some(id) = existing {
+            let Some(mut session) = self.store.take(id).await else {
+                return Ok(Dispatch::Drop);
+            };
+            if let Some(expected_id) = session.expected_eap_id {
+                if peer_id != expected_id {
+                    // RFC 3748 §4.1 / §5.3: silently discard responses whose
+                    // Identifier does not match the outstanding Request,
+                    // keeping the live session intact for the real reply.
+                    self.store.insert(id, session).await;
+                    return Ok(Dispatch::Drop);
+                }
+            }
+
+            // EAP-Nak fallback: peer didn't want the offered method
+            // and listed alternatives. Pivot to the first registered
+            // alternative we haven't already tried.
+            if pkt.typ() == Some(eap::Type::NAK) {
+                // Collect candidates: peer's listed desired types,
+                // filtered to those the router knows about and we
+                // haven't already offered on this session.
+                let desired: Vec<EapType> = pkt
+                    .type_data()
+                    .iter()
+                    .copied()
+                    .map(EapType)
+                    .filter(|t| {
+                        // RFC 3748 §5.3.1: a desired-type byte of 0 is
+                        // the "no acceptable alternative" sentinel.
+                        t.0 != 0 && self.router.supports(*t) && !session.tried_types.contains(t)
+                    })
+                    .collect();
+
+                let Some(next_typ) = desired.into_iter().next() else {
+                    debug!(event = "nak_reject", current = session.method.typ().0,);
+                    count!(crate::obs::metrics::NAK_REJECTS);
+                    count!(
+                        crate::obs::metrics::SESSIONS_COMPLETED,
+                        "method" => session.method.typ().0.to_string(),
+                        "outcome" => "dropped",
+                    );
+                    return Ok(Dispatch::Reject {
+                        eap_identifier: peer_id,
+                    });
+                };
+
+                let from_typ = session.method.typ();
+                debug!(event = "nak_pivot", from = from_typ.0, to = next_typ.0,);
+                count!(
+                    crate::obs::metrics::NAK_PIVOTS,
+                    "from" => from_typ.0.to_string(),
+                    "to" => next_typ.0.to_string(),
+                );
+                let _ = from_typ;
+                let factory = self
+                    .router
+                    .lookup(next_typ)
+                    .expect("supports() returned true above");
+                let mut method = factory.create()?;
+                if let Some(id) = session.peer_identity.as_deref() {
+                    method.notify_peer_identity(id);
+                }
+                let outcome = method.start(outer_attributes).await?;
+                // Replace the session's method, keep peer_identity /
+                // tried_types / next_eap_id.
+                session.method = method;
+                session.tried_types.push(next_typ);
+                return commit_outcome(&self.store, outcome, session, peer_id, next_typ).await;
+            }
+
+            let current_typ = session.method.typ();
+            if pkt.typ() != Some(current_typ) {
+                // Wrong type and not a Nak (including unexpected Identity)
+                // — terminate.
+                debug!(
+                    event = "session_wrong_type",
+                    expected = current_typ.0,
+                    got = pkt.typ().map_or(0u8, |t| t.0),
+                );
+                count!(
+                    crate::obs::metrics::SESSIONS_COMPLETED,
+                    "method" => current_typ.0.to_string(),
+                    "outcome" => "dropped",
+                );
+                return Ok(Dispatch::Reject {
+                    eap_identifier: peer_id,
+                });
+            }
+            let outcome = session
+                .method
+                .step(pkt.type_data(), outer_attributes)
+                .await?;
+            return commit_outcome(&self.store, outcome, session, peer_id, current_typ).await;
+        }
+
+        // Initial Identity round (no State attribute): pick the
+        // preferred method and start it.
         if pkt.typ() == Some(eap::Type::IDENTITY) {
             let preferred_typ = self.router.preferred();
             let factory = self
@@ -377,101 +483,7 @@ where
             return commit_outcome(&self.store, outcome, session, peer_id, preferred_typ).await;
         }
 
-        // Continuing round: look up the session.
-        let Some(id) = existing else {
-            return Ok(Dispatch::Drop);
-        };
-        let Some(mut session) = self.store.take(id).await else {
-            return Ok(Dispatch::Drop);
-        };
-        if let Some(expected_id) = session.expected_eap_id {
-            if peer_id != expected_id {
-                // RFC 3748 §4.1 / §5.3: silently discard responses whose
-                // Identifier does not match the outstanding Request,
-                // keeping the live session intact for the real reply.
-                self.store.insert(id, session).await;
-                return Ok(Dispatch::Drop);
-            }
-        }
-
-        // EAP-Nak fallback: peer didn't want the offered method
-        // and listed alternatives. Pivot to the first registered
-        // alternative we haven't already tried.
-        if pkt.typ() == Some(eap::Type::NAK) {
-            // Collect candidates: peer's listed desired types,
-            // filtered to those the router knows about and we
-            // haven't already offered on this session.
-            let desired: Vec<EapType> = pkt
-                .type_data()
-                .iter()
-                .copied()
-                .map(EapType)
-                .filter(|t| {
-                    // RFC 3748 §5.3.1: a desired-type byte of 0 is
-                    // the "no acceptable alternative" sentinel.
-                    t.0 != 0 && self.router.supports(*t) && !session.tried_types.contains(t)
-                })
-                .collect();
-
-            let Some(next_typ) = desired.into_iter().next() else {
-                debug!(event = "nak_reject", current = session.method.typ().0,);
-                count!(crate::obs::metrics::NAK_REJECTS);
-                count!(
-                    crate::obs::metrics::SESSIONS_COMPLETED,
-                    "method" => session.method.typ().0.to_string(),
-                    "outcome" => "dropped",
-                );
-                return Ok(Dispatch::Reject {
-                    eap_identifier: peer_id,
-                });
-            };
-
-            let from_typ = session.method.typ();
-            debug!(event = "nak_pivot", from = from_typ.0, to = next_typ.0,);
-            count!(
-                crate::obs::metrics::NAK_PIVOTS,
-                "from" => from_typ.0.to_string(),
-                "to" => next_typ.0.to_string(),
-            );
-            let _ = from_typ;
-            let factory = self
-                .router
-                .lookup(next_typ)
-                .expect("supports() returned true above");
-            let mut method = factory.create()?;
-            if let Some(id) = session.peer_identity.as_deref() {
-                method.notify_peer_identity(id);
-            }
-            let outcome = method.start(outer_attributes).await?;
-            // Replace the session's method, keep peer_identity /
-            // tried_types / next_eap_id.
-            session.method = method;
-            session.tried_types.push(next_typ);
-            return commit_outcome(&self.store, outcome, session, peer_id, next_typ).await;
-        }
-
-        let current_typ = session.method.typ();
-        if pkt.typ() != Some(current_typ) {
-            // Wrong type and not a Nak — terminate.
-            debug!(
-                event = "session_wrong_type",
-                expected = current_typ.0,
-                got = pkt.typ().map_or(0u8, |t| t.0),
-            );
-            count!(
-                crate::obs::metrics::SESSIONS_COMPLETED,
-                "method" => current_typ.0.to_string(),
-                "outcome" => "dropped",
-            );
-            return Ok(Dispatch::Reject {
-                eap_identifier: peer_id,
-            });
-        }
-        let outcome = session
-            .method
-            .step(pkt.type_data(), outer_attributes)
-            .await?;
-        commit_outcome(&self.store, outcome, session, peer_id, current_typ).await
+        Ok(Dispatch::Drop)
     }
 }
 
@@ -937,6 +949,68 @@ mod tests {
             handler.dispatch(Some(state), &valid, None).await.unwrap(),
             Dispatch::Accept { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_correlates_existing_state_before_identity_handling() {
+        let handler = handler_for(build_router(EapType::PEAP, true));
+        let id_pkt = make_packet(1, EapTypeRT::IDENTITY, b"alice");
+        let (state, expected_id) = match handler
+            .dispatch(None, &id_pkt, Some(b"alice".to_vec()))
+            .await
+            .unwrap()
+        {
+            Dispatch::Challenge {
+                state,
+                eap_identifier,
+                ..
+            } => (state, eap_identifier),
+            other => panic!("expected Challenge, got {:?}", DispatchTag::of(&other)),
+        };
+
+        // Delayed Identity carrying an active State and mismatched id is
+        // silently discarded without replacing or starting a new session.
+        let dropped = handler
+            .dispatch(Some(state), &id_pkt, Some(b"alice".to_vec()))
+            .await
+            .unwrap();
+        assert!(matches!(dropped, Dispatch::Drop));
+
+        // Identity carrying an unknown/expired State is also silently dropped.
+        let unknown = SessionId([0xDD; SessionId::LEN]);
+        let dropped = handler
+            .dispatch(Some(unknown), &id_pkt, Some(b"alice".to_vec()))
+            .await
+            .unwrap();
+        assert!(matches!(dropped, Dispatch::Drop));
+
+        // Preserved session still responds to a matching expected identifier.
+        let valid = make_packet(expected_id, EapType::PEAP, b"ok");
+        assert!(matches!(
+            handler.dispatch(Some(state), &valid, None).await.unwrap(),
+            Dispatch::Accept { .. }
+        ));
+
+        // Fresh session: Identity carrying the matching expected identifier
+        // (wrong method type) is rejected rather than bootstrapping a new session.
+        let (state2, expected_id2) = match handler
+            .dispatch(None, &id_pkt, Some(b"alice".to_vec()))
+            .await
+            .unwrap()
+        {
+            Dispatch::Challenge {
+                state,
+                eap_identifier,
+                ..
+            } => (state, eap_identifier),
+            other => panic!("expected Challenge, got {:?}", DispatchTag::of(&other)),
+        };
+        let wrong_type_id = make_packet(expected_id2, EapTypeRT::IDENTITY, b"alice");
+        let rejected = handler
+            .dispatch(Some(state2), &wrong_type_id, None)
+            .await
+            .unwrap();
+        assert!(matches!(rejected, Dispatch::Reject { .. }));
     }
 
     // Tiny helper so panic messages on the variant-mismatch paths

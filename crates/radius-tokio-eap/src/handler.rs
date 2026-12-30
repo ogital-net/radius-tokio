@@ -293,7 +293,10 @@ where
         let radius_identifier = request.identifier();
         let req_auth: [u8; 16] = *request.authenticator();
         let secret: Arc<[u8]> = Arc::from(request.client().secret());
-        let state = request.state().and_then(SessionId::from_bytes);
+        let state = match request.state() {
+            None => Ok(None),
+            Some(bytes) => SessionId::from_bytes(bytes).map(Some).ok_or(()),
+        };
         let mut eap_buf = Vec::with_capacity(256);
         request.eap_message_into(&mut eap_buf);
         let user_name = request.user_name().map(<[u8]>::to_vec);
@@ -303,6 +306,9 @@ where
         let raw_attributes: Vec<u8> = request.raw_attributes().to_vec();
 
         async move {
+            let Ok(state) = state else {
+                return HandlerResult::Drop;
+            };
             let outcome = match self
                 .dispatch(state, &eap_buf, user_name.clone(), &raw_attributes)
                 .await
@@ -347,8 +353,40 @@ where
         }
         let peer_id = pkt.identifier();
 
-        // Identity round: bootstrap a session, capture identity,
-        // call method.start().
+        // Continuing round: correlate against the existing session
+        // *before* checking for EAP-Response/Identity so a delayed or
+        // stray Identity packet carrying an active (or expired) State
+        // cannot bootstrap a second method instance.
+        if let Some(id) = existing {
+            let Some(mut session) = self.store.take(id).await else {
+                return Ok(Dispatch::Drop);
+            };
+            if let Some(expected_id) = session.expected_eap_id {
+                if peer_id != expected_id {
+                    // RFC 3748 §4.1: silently discard responses whose
+                    // Identifier does not match the outstanding Request,
+                    // keeping the live session intact for the real reply.
+                    self.store.insert(id, session).await;
+                    return Ok(Dispatch::Drop);
+                }
+            }
+            let method_typ = session.method.typ();
+            if pkt.typ() != Some(method_typ) {
+                // Wrong method type (e.g. EAP-Nak or unexpected Identity).
+                // Terminate.
+                return Ok(Dispatch::Reject {
+                    eap_identifier: peer_id,
+                });
+            }
+            let outcome = session
+                .method
+                .step(pkt.type_data(), outer_attributes)
+                .await?;
+            return commit_outcome(&self.store, outcome, session, peer_id, method_typ).await;
+        }
+
+        // Initial Identity round (no State attribute): bootstrap a
+        // session, capture identity, call method.start().
         if pkt.typ() == Some(EapType::IDENTITY) {
             let mut method = self.factory.create()?;
             // Resolve the identity the handler will record on the
@@ -366,34 +404,7 @@ where
             return commit_outcome(&self.store, outcome, session, peer_id, method_typ).await;
         }
 
-        // Continuing round: look up the session.
-        let Some(id) = existing else {
-            return Ok(Dispatch::Drop);
-        };
-        let Some(mut session) = self.store.take(id).await else {
-            return Ok(Dispatch::Drop);
-        };
-        if let Some(expected_id) = session.expected_eap_id {
-            if peer_id != expected_id {
-                // RFC 3748 §4.1: silently discard responses whose
-                // Identifier does not match the outstanding Request,
-                // keeping the live session intact for the real reply.
-                self.store.insert(id, session).await;
-                return Ok(Dispatch::Drop);
-            }
-        }
-        let method_typ = session.method.typ();
-        if pkt.typ() != Some(method_typ) {
-            // Wrong method type (most commonly EAP-Nak). Terminate.
-            return Ok(Dispatch::Reject {
-                eap_identifier: peer_id,
-            });
-        }
-        let outcome = session
-            .method
-            .step(pkt.type_data(), outer_attributes)
-            .await?;
-        commit_outcome(&self.store, outcome, session, peer_id, method_typ).await
+        Ok(Dispatch::Drop)
     }
 }
 
@@ -567,6 +578,7 @@ mod tests {
     }
 
     struct CountingFactory {
+        creates: Arc<std::sync::atomic::AtomicUsize>,
         steps: Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -574,6 +586,8 @@ mod tests {
         type Method = CountingMethod;
 
         fn create(&self) -> Result<Self::Method, crate::Error> {
+            self.creates
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(CountingMethod {
                 steps: Arc::clone(&self.steps),
             })
@@ -582,8 +596,10 @@ mod tests {
 
     #[tokio::test]
     async fn mismatched_response_identifier_is_silently_discarded_without_losing_session() {
+        let creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let handler = EapHandler::new(CountingFactory {
+            creates: Arc::clone(&creates),
             steps: Arc::clone(&steps),
         });
 
@@ -600,6 +616,7 @@ mod tests {
         else {
             panic!("expected challenge");
         };
+        assert_eq!(creates.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // Wrong EAP identifier must be silently dropped without
         // invoking step() or discarding the stored session.
@@ -633,5 +650,106 @@ mod tests {
             .unwrap();
         assert!(matches!(accepted, Dispatch::Accept { .. }));
         assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn delayed_identity_with_existing_state_does_not_restart_session() {
+        let creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handler = EapHandler::new(CountingFactory {
+            creates: Arc::clone(&creates),
+            steps: Arc::clone(&steps),
+        });
+
+        let mut id_resp = Vec::new();
+        eap::write_response(&mut id_resp, 10, EapType::IDENTITY, b"alice").unwrap();
+        let Dispatch::Challenge {
+            eap_identifier,
+            state,
+            ..
+        } = handler
+            .dispatch(None, &id_resp, Some(b"alice".to_vec()), &[])
+            .await
+            .unwrap()
+        else {
+            panic!("expected challenge");
+        };
+        assert_eq!(creates.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Delayed Identity response carrying the active State and stale
+        // identifier must be silently discarded without creating a second
+        // method instance or evicting the active session.
+        let dropped = handler
+            .dispatch(Some(state), &id_resp, Some(b"alice".to_vec()), &[])
+            .await
+            .unwrap();
+        assert!(matches!(dropped, Dispatch::Drop));
+        assert_eq!(creates.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Unknown/expired State with Identity must also be dropped.
+        let unknown = SessionId([0xEE; SessionId::LEN]);
+        let dropped = handler
+            .dispatch(Some(unknown), &id_resp, Some(b"alice".to_vec()), &[])
+            .await
+            .unwrap();
+        assert!(matches!(dropped, Dispatch::Drop));
+        assert_eq!(creates.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Matching expected identifier still completes the original session.
+        let mut right_resp = Vec::new();
+        eap::write_response(
+            &mut right_resp,
+            eap_identifier,
+            EapType::MD5_CHALLENGE,
+            b"resp",
+        )
+        .unwrap();
+        let accepted = handler
+            .dispatch(Some(state), &right_resp, None, &[])
+            .await
+            .unwrap();
+        assert!(matches!(accepted, Dispatch::Accept { .. }));
+        assert_eq!(creates.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn identity_matching_expected_id_for_existing_state_is_rejected() {
+        let creates = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handler = EapHandler::new(CountingFactory {
+            creates: Arc::clone(&creates),
+            steps: Arc::clone(&steps),
+        });
+
+        let mut id_resp = Vec::new();
+        eap::write_response(&mut id_resp, 10, EapType::IDENTITY, b"alice").unwrap();
+        let Dispatch::Challenge {
+            eap_identifier,
+            state,
+            ..
+        } = handler
+            .dispatch(None, &id_resp, Some(b"alice".to_vec()), &[])
+            .await
+            .unwrap()
+        else {
+            panic!("expected challenge");
+        };
+
+        let mut wrong_type_identity = Vec::new();
+        eap::write_response(
+            &mut wrong_type_identity,
+            eap_identifier,
+            EapType::IDENTITY,
+            b"alice",
+        )
+        .unwrap();
+        let rejected = handler
+            .dispatch(Some(state), &wrong_type_identity, None, &[])
+            .await
+            .unwrap();
+        assert!(matches!(rejected, Dispatch::Reject { .. }));
+        assert_eq!(creates.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(steps.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }
