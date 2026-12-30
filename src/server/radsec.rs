@@ -332,8 +332,17 @@ where
                 // cheap (CIDR check, in-memory rate limiter). A
                 // store with an inherently slow admission policy
                 // should front it with `CachedStore` or spawn its
-                // own work internally.
-                if !store.admit_radsec(peer).await {
+                // own work internally. Select on shutdown so a stalled
+                // admission check never blocks graceful server teardown.
+                let admitted = tokio::select! {
+                    biased;
+                    () = wait_for_shutdown(&mut shutdown) => {
+                        drop(stream);
+                        break Ok(());
+                    }
+                    admitted = store.admit_radsec(peer) => admitted,
+                };
+                if !admitted {
                     debug!(event = "radsec_admit_reject", %peer);
                     count!(metrics::RADSEC_ADMIT_REJECTS);
                     drop(stream);
@@ -1412,6 +1421,71 @@ mod tests {
         tokio::time::timeout(StdDuration::from_secs(2), server_task)
             .await
             .expect("Server::run hung waiting for pre-handshake RadSec peer")
+            .expect("server task panicked")
+            .expect("Server::run returned error");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn radsec_shutdown_cancels_pending_admit_radsec() {
+        use tokio::sync::Semaphore;
+
+        struct BlockingAdmitStore {
+            entered: Arc<Semaphore>,
+        }
+
+        impl crate::server::store::ClientStore for BlockingAdmitStore {
+            fn lookup_udp(
+                &self,
+                _src: SocketAddr,
+            ) -> impl std::future::Future<Output = Option<Arc<Client>>> + Send {
+                std::future::ready(None)
+            }
+
+            fn admit_radsec(
+                &self,
+                _src: SocketAddr,
+            ) -> impl std::future::Future<Output = bool> + Send {
+                let entered = Arc::clone(&self.entered);
+                async move {
+                    entered.add_permits(1);
+                    std::future::pending::<bool>().await
+                }
+            }
+        }
+
+        let pki = build_pki();
+        let entered = Arc::new(Semaphore::new(0));
+        let store = BlockingAdmitStore {
+            entered: Arc::clone(&entered),
+        };
+
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let server_ctx =
+            TlsContext::server(&pki.server_chain_pem, &pki.server_key_pem, &pki.ca_pem).unwrap();
+        let server = Server::builder()
+            .clients(store)
+            .handler(AcceptAll)
+            .listen_radsec(addr, server_ctx)
+            .build()
+            .unwrap();
+        let shutdown = server.shutdown_handle();
+        let server_task = tokio::spawn(server.run());
+        tokio::time::sleep(StdDuration::from_millis(50)).await;
+
+        let _stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tokio::time::timeout(StdDuration::from_secs(1), entered.acquire())
+            .await
+            .expect("admit_radsec was not entered")
+            .unwrap()
+            .forget();
+
+        shutdown.shutdown();
+        tokio::time::timeout(StdDuration::from_secs(2), server_task)
+            .await
+            .expect("Server::run hung waiting for pending admit_radsec")
             .expect("server task panicked")
             .expect("Server::run returned error");
     }

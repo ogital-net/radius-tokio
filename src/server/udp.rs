@@ -83,6 +83,18 @@ pub(crate) const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(30);
 /// unbounded Tokio tasks and datagram buffers in memory.
 pub(crate) const DEFAULT_MAX_IN_FLIGHT: usize = 1024;
 
+/// Resolves once `shutdown` becomes `true` (or its sender drops).
+async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
+    if *shutdown.borrow_and_update() {
+        return;
+    }
+    while shutdown.changed().await.is_ok() {
+        if *shutdown.borrow() {
+            return;
+        }
+    }
+}
+
 /// Run the UDP receive loop on `socket` until `shutdown` flips to
 /// `true`. Owned by [`Server::run`](super::Server::run).
 #[allow(clippy::too_many_arguments)]
@@ -112,10 +124,8 @@ where
     let result = loop {
         tokio::select! {
             biased;
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    break Ok(());
-                }
+            () = wait_for_shutdown(&mut shutdown) => {
+                break Ok(());
             }
             _ = packets.join_next(), if !packets.is_empty() => {}
             res = socket.recv_from(&mut buf) => {
@@ -130,8 +140,14 @@ where
                 // Inline admission gate: identify the peer before any
                 // allocation beyond the receive buffer. Unknown sources
                 // are dropped here; flood traffic never reaches the
-                // scheduler.
-                let Some(client) = store.lookup_udp(src).await else {
+                // scheduler. Select on shutdown so a stalled store lookup
+                // never blocks graceful server teardown.
+                let client = tokio::select! {
+                    biased;
+                    () = wait_for_shutdown(&mut shutdown) => break Ok(()),
+                    client = store.lookup_udp(src) => client,
+                };
+                let Some(client) = client else {
                     debug!(event = "drop", reason = "unknown_client", %src, len);
                     count!(metrics::PACKETS_DROPPED, "reason" => "unknown_client");
                     continue;
@@ -1201,5 +1217,56 @@ mod tests {
 
         tx.send(true).unwrap();
         server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn shutdown_cancels_pending_udp_store_lookup() {
+        struct BlockingStore {
+            entered: Arc<Semaphore>,
+        }
+
+        impl ClientStore for BlockingStore {
+            fn lookup_udp(
+                &self,
+                _src: SocketAddr,
+            ) -> impl std::future::Future<Output = Option<Arc<Client>>> + Send {
+                let entered = Arc::clone(&self.entered);
+                async move {
+                    entered.add_permits(1);
+                    std::future::pending::<Option<Arc<Client>>>().await
+                }
+            }
+        }
+
+        let (server_sock, server_addr) = bind_loopback().await;
+        let entered = Arc::new(Semaphore::new(0));
+        let store = Arc::new(BlockingStore {
+            entered: Arc::clone(&entered),
+        });
+        let handler = Arc::new(AcceptCounter {
+            calls: Mutex::new(0),
+        });
+        let cache = Arc::new(DedupCache::new(DEFAULT_DEDUP_TTL));
+        let (tx, rx) = watch::channel(false);
+        let server = tokio::spawn(serve_udp_test(server_sock, store, handler, cache, rx));
+
+        let client_sock = TokioUdp::bind("127.0.0.1:0").await.unwrap();
+        let (_, datagram) = build_access_request(1, b"secret");
+        client_sock.send_to(&datagram, server_addr).await.unwrap();
+
+        // Wait until `serve_udp` is parked inside `store.lookup_udp`.
+        tokio::time::timeout(Duration::from_secs(1), entered.acquire())
+            .await
+            .expect("lookup_udp was not entered")
+            .unwrap()
+            .forget();
+
+        // Trigger shutdown while `lookup_udp` is still pending.
+        tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), server)
+            .await
+            .expect("serve_udp hung waiting for pending lookup_udp")
+            .expect("server task panicked")
+            .expect("serve_udp returned error");
     }
 }
