@@ -194,25 +194,10 @@ pub fn compute(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) -
 /// also rejected rather than treated as absent.
 #[must_use]
 pub fn verify(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) -> Verification {
-    if packet.len() < MIN_PACKET_LEN {
-        return Verification::Invalid;
-    }
-    let mut value_offset = None;
-    let mut offset = MIN_PACKET_LEN;
-    for attribute in super::attributes::iter(&packet[MIN_PACKET_LEN..]) {
-        let Ok(attribute) = attribute else {
-            return Verification::Invalid;
-        };
-        if attribute.attribute_type() == TYPE {
-            if attribute.wire_len() != TLV_LEN || value_offset.is_some() {
-                return Verification::Invalid;
-            }
-            value_offset = Some(offset + 2);
-        }
-        offset += usize::from(attribute.wire_len());
-    }
-    let Some(offset) = value_offset else {
-        return Verification::Absent;
+    let offset = match checked_value_offset(packet) {
+        Ok(Some(offset)) => offset,
+        Ok(None) => return Verification::Absent,
+        Err(()) => return Verification::Invalid,
     };
     let computed = compute(packet, request_authenticator, secret);
     if ct_eq(&packet[offset..offset + VALUE_LEN], &computed) {
@@ -220,6 +205,23 @@ pub fn verify(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) ->
     } else {
         Verification::Invalid
     }
+}
+
+pub(crate) fn checked_value_offset(packet: &[u8]) -> Result<Option<usize>, ()> {
+    let attrs = packet.get(MIN_PACKET_LEN..).ok_or(())?;
+    let mut value_offset = None;
+    let mut offset = MIN_PACKET_LEN;
+    for attribute in super::attributes::iter(attrs) {
+        let attribute = attribute.map_err(|_| ())?;
+        if attribute.attribute_type() == TYPE {
+            if attribute.wire_len() != TLV_LEN || value_offset.is_some() {
+                return Err(());
+            }
+            value_offset = Some(offset + 2);
+        }
+        offset += usize::from(attribute.wire_len());
+    }
+    Ok(value_offset)
 }
 
 /// Appends a zeroed `Message-Authenticator` slot to `buf` and returns

@@ -166,6 +166,95 @@ pub(crate) fn is_recoverable_recv_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::ConnectionReset
 }
 
+/// Bind a UDP socket with `IPV6_V6ONLY` on IPv6 and Path MTU Discovery
+/// disabled (`DF = 0`) on IPv4 so 4096-octet RADIUS frames (and their
+/// DTLS record encapsulation) can IP-fragment across narrower links.
+pub(crate) fn bind_udp_socket(addr: SocketAddr) -> io::Result<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    let domain = match addr {
+        SocketAddr::V4(_) => Domain::IPV4,
+        SocketAddr::V6(_) => Domain::IPV6,
+    };
+    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    sock.set_nonblocking(true)?;
+
+    if matches!(addr, SocketAddr::V6(_)) {
+        sock.set_only_v6(true)?;
+    }
+    if matches!(addr, SocketAddr::V4(_)) {
+        set_v4_dontfrag(&sock);
+    }
+
+    sock.bind(&addr.into())?;
+    UdpSocket::from_std(sock.into())
+}
+
+#[cfg(unix)]
+#[allow(unused_variables)]
+fn set_v4_dontfrag(sock: &socket2::Socket) {
+    use std::os::fd::AsRawFd;
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        #[allow(clippy::cast_possible_truncation)]
+        const OPTLEN: libc::socklen_t = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let val: libc::c_int = libc::IP_PMTUDISC_DONT;
+        // SAFETY: `sock` is a valid open IPv4 UDP socket and `val` is a
+        // 4-byte readable integer matching `OPTLEN`.
+        let rc = unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_IP,
+                libc::IP_MTU_DISCOVER,
+                std::ptr::addr_of!(val).cast(),
+                OPTLEN,
+            )
+        };
+        if rc != 0 {
+            debug!(
+                event = "udp_bind_pmtud_failed",
+                errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+            );
+        }
+    }
+
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+        target_os = "macos",
+        target_os = "ios",
+    ))]
+    {
+        const IP_DONTFRAG: libc::c_int = 67;
+        #[allow(clippy::cast_possible_truncation)]
+        const OPTLEN: libc::socklen_t = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        let val: libc::c_int = 0;
+        // SAFETY: `sock` is a valid open IPv4 UDP socket and `val` is a
+        // 4-byte readable integer matching `OPTLEN`.
+        let rc = unsafe {
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                libc::IPPROTO_IP,
+                IP_DONTFRAG,
+                std::ptr::addr_of!(val).cast(),
+                OPTLEN,
+            )
+        };
+        if rc != 0 {
+            debug!(
+                event = "udp_bind_pmtud_failed",
+                errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn set_v4_dontfrag(_sock: &socket2::Socket) {}
+
 async fn read_replies(socket: Arc<UdpSocket>, registry: Arc<Registry>) {
     let mut buffer = vec![0; MAX_PACKET_LEN + 1];
     loop {

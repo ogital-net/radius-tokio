@@ -27,15 +27,18 @@ pub(crate) const DEFAULT_MAX_TRACKED_PEERS: usize = 16_384;
 /// Limits and deadlines for outgoing RADIUS exchanges.
 #[derive(Debug, Clone, Copy)]
 pub struct ClientConfig {
-    /// First UDP response timeout, or the total RadSec response deadline.
+    /// First UDP or DTLS response timeout, or the total RadSec response
+    /// deadline.
     pub initial_timeout: Duration,
-    /// UDP retransmissions after the initial send. Not used for RadSec.
+    /// UDP and DTLS retransmissions after the initial send. Not used for
+    /// RadSec.
     pub max_retries: u8,
-    /// UDP timeout multiplier, clamped to at least one.
+    /// UDP and DTLS timeout multiplier, clamped to at least one.
     pub backoff_multiplier: u32,
-    /// Concurrent requests per UDP target or RadSec connection (at most 256).
+    /// Concurrent requests per UDP target, DTLS session, or RadSec
+    /// connection (at most 256).
     pub max_in_flight_per_target: usize,
-    /// TCP connection and TLS handshake deadline.
+    /// TCP/TLS or DTLS connection and handshake deadline.
     pub connect_timeout: Duration,
     /// How long to retain an idle target's exact RADIUS Identifier cursor
     /// after its last in-flight request finishes. Should be at least as
@@ -210,6 +213,14 @@ pub(crate) struct Lease {
     identifier: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeliverOutcome {
+    Delivered,
+    Unmatched,
+    Malformed,
+    InvalidResponse,
+}
+
 impl Registry {
     pub(crate) fn new(idle_cursor_ttl: Duration, max_tracked_peers: usize) -> Self {
         Self {
@@ -325,20 +336,32 @@ impl Registry {
     }
 
     pub(crate) fn deliver(&self, peer: SocketAddr, packet: &[u8]) -> bool {
+        self.deliver_checked(peer, packet) == DeliverOutcome::Delivered
+    }
+
+    pub(crate) fn deliver_checked(&self, peer: SocketAddr, packet: &[u8]) -> DeliverOutcome {
         let Ok((header, _)) = Header::parse(packet) else {
-            return false;
+            return DeliverOutcome::Malformed;
         };
         let mut state = self.lock(peer);
         let Some(pending) = state
             .active
             .get_mut(&peer)
             .and_then(|target| target.pending.get_mut(&header.identifier))
+            .filter(|pending| {
+                pending
+                    .sender
+                    .as_ref()
+                    .is_some_and(|sender| !sender.is_closed())
+            })
         else {
-            return false;
+            drop(state);
+            let packet = &packet[..usize::from(header.length)];
+            return match crate::message_authenticator::checked_value_offset(packet) {
+                Ok(_) => DeliverOutcome::Unmatched,
+                Err(()) => DeliverOutcome::Malformed,
+            };
         };
-        if pending.sender.is_none() {
-            return false;
-        }
         let Some(response) = Response::verify(
             packet,
             pending.code,
@@ -346,13 +369,13 @@ impl Registry {
             &pending.authenticator,
             pending.secret.as_bytes(),
         ) else {
-            return false;
+            return DeliverOutcome::InvalidResponse;
         };
         if let Some(sender) = pending.sender.take() {
             drop(state);
             let _ = sender.send(Ok(response));
         }
-        true
+        DeliverOutcome::Delivered
     }
 
     pub(crate) fn close(&self) {
@@ -426,6 +449,30 @@ impl Drop for Lease {
 mod tests {
     use super::*;
     use crate::codec::request::Request;
+
+    #[test]
+    fn unmatched_replies_ignore_padding_but_reject_duplicate_authenticators() {
+        let registry = Registry::default();
+        let peer = "127.0.0.1:2083".parse().unwrap();
+        let reply = crate::Reply::new(Code::ACCESS_ACCEPT, 7).seal_for(&[3; 16], b"secret");
+        let mut padded = reply.as_bytes().to_vec();
+        padded.extend_from_slice(&[0xaa; 8]);
+        assert_eq!(
+            registry.deliver_checked(peer, &padded),
+            DeliverOutcome::Unmatched
+        );
+
+        let mut duplicate =
+            crate::Reply::new(Code::ACCESS_ACCEPT, 7).without_message_authenticator();
+        for _ in 0..2 {
+            duplicate.add_attribute(80, &[0; 16]).unwrap();
+        }
+        let malformed = duplicate.seal_for(&[3; 16], b"secret");
+        assert_eq!(
+            registry.deliver_checked(peer, malformed.as_bytes()),
+            DeliverOutcome::Malformed
+        );
+    }
 
     #[test]
     fn queued_write_retains_identifier_after_caller_cancels() {

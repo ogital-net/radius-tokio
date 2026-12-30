@@ -114,6 +114,10 @@ metrics = ["dep:metrics"]
 # bindgen at build time and adds ~30s to a cold build. Build deps
 # (cmake + clang + libclang) become required. Off by default.
 radsec = ["tls", "tokio/io-util"]
+# RADIUS/DTLS (RFC 7360). Enables datagram-secured RADIUS client and
+# server transports over UDP using the shared `tls` PKI and libssl
+# bindings. Off by default.
+dtls = ["tls"]
 # Swap the MD5 block compressor from aws-lc-sys to the published
 # `fast-md5` crate (hand-written x86_64 / aarch64 assembly cores,
 # portable Rust fallback, pure-Rust no_std). On by default.
@@ -228,6 +232,10 @@ required-features = ["client"]
 [[example]]
 name = "radsec_client"
 required-features = ["client", "radsec"]
+
+[[example]]
+name = "dtls_client"
+required-features = ["client", "dtls"]
 
 [[example]]
 name = "dhat_hot_path"

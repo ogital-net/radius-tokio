@@ -1,6 +1,9 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+#[macro_use]
+mod obs;
+
 pub mod auth;
 #[cfg(feature = "client")]
 pub mod client;
@@ -28,8 +31,6 @@ pub use crypto::ZeroizingBytes;
 /// Re-exports the `radius-tokio-dict` crate so callers can use paths
 /// such as `radius_tokio::dict::rfc::attrs::USER_NAME`.
 pub use radius_tokio_dict as dict;
-#[macro_use]
-mod obs;
 #[cfg(feature = "server")]
 pub mod server;
 
