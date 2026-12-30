@@ -1,10 +1,13 @@
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
+use tokio::time::Instant;
 
 use crate::codec::header::{Code, Header};
 use crate::codec::response::Response;
@@ -145,35 +148,15 @@ struct IdlePeer {
     seq: u64,
 }
 
+#[derive(Default)]
 struct State {
     active: HashMap<SocketAddr, Peer>,
     idle: HashMap<SocketAddr, IdlePeer>,
     idle_expirations: BTreeSet<(Instant, u64, SocketAddr)>,
     next_seq: u64,
-    idle_cursor_ttl: Duration,
-    max_tracked_peers: usize,
-    closed: bool,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self::new(DEFAULT_IDLE_CURSOR_TTL, DEFAULT_MAX_TRACKED_PEERS)
-    }
 }
 
 impl State {
-    fn new(idle_cursor_ttl: Duration, max_tracked_peers: usize) -> Self {
-        Self {
-            active: HashMap::new(),
-            idle: HashMap::new(),
-            idle_expirations: BTreeSet::new(),
-            next_seq: 0,
-            idle_cursor_ttl,
-            max_tracked_peers,
-            closed: false,
-        }
-    }
-
     fn remove_idle(&mut self, peer: &SocketAddr) -> Option<IdlePeer> {
         let entry = self.idle.remove(peer)?;
         self.idle_expirations
@@ -181,7 +164,8 @@ impl State {
         Some(entry)
     }
 
-    fn evict_expired(&mut self, now: Instant) {
+    fn evict_expired(&mut self, now: Instant, slots: &Semaphore) {
+        let before = self.idle.len();
         for _ in 0..64 {
             if self
                 .idle_expirations
@@ -194,11 +178,25 @@ impl State {
                 self.idle.remove(&oldest);
             }
         }
+        if before != self.idle.len() {
+            slots.add_permits(before - self.idle.len());
+        }
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Registry(Mutex<State>);
+pub(crate) struct Registry {
+    shards: Box<[Mutex<State>]>,
+    hash: RandomState,
+    slots: Semaphore,
+    idle_cursor_ttl: Duration,
+    closed: AtomicBool,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self::new(DEFAULT_IDLE_CURSOR_TTL, DEFAULT_MAX_TRACKED_PEERS)
+    }
+}
 
 pub(crate) struct Registration {
     pub(crate) lease: Arc<Lease>,
@@ -214,7 +212,38 @@ pub(crate) struct Lease {
 
 impl Registry {
     pub(crate) fn new(idle_cursor_ttl: Duration, max_tracked_peers: usize) -> Self {
-        Self(Mutex::new(State::new(idle_cursor_ttl, max_tracked_peers)))
+        Self {
+            shards: (0..max_tracked_peers.clamp(1, 16))
+                .map(|_| Mutex::default())
+                .collect(),
+            hash: RandomState::new(),
+            slots: Semaphore::new(max_tracked_peers.min(Semaphore::MAX_PERMITS)),
+            idle_cursor_ttl,
+            closed: AtomicBool::new(false),
+        }
+    }
+
+    fn shard(&self, peer: SocketAddr) -> usize {
+        if self.shards.len() == 1 {
+            return 0;
+        }
+        usize::from(self.hash.hash_one(peer).to_le_bytes()[0]) % self.shards.len()
+    }
+
+    fn lock(&self, peer: SocketAddr) -> MutexGuard<'_, State> {
+        self.shards[self.shard(peer)]
+            .lock()
+            .expect("exchange registry poisoned")
+    }
+
+    fn reclaim_expired(&self) {
+        let now = Instant::now();
+        for shard in &self.shards {
+            shard
+                .lock()
+                .expect("exchange registry poisoned")
+                .evict_expired(now, &self.slots);
+        }
     }
 
     pub(crate) fn register<F>(
@@ -227,43 +256,49 @@ impl Registry {
     where
         F: FnOnce(u8) -> Result<PacketBuffer, CodecError>,
     {
-        let mut state = self.0.lock().expect("exchange registry poisoned");
-        if state.closed {
-            return Err(ClientError::Closed);
-        }
-        let now = Instant::now();
-        state.evict_expired(now);
-
-        let identifier = if let Some(target) = state.active.get(&peer) {
-            if target.pending.len() >= limit {
-                return Err(ClientError::InFlightLimit);
+        let mut swept = false;
+        let (mut state, identifier, new_slot) = loop {
+            let mut state = self.lock(peer);
+            if self.closed.load(Ordering::Acquire) {
+                return Err(ClientError::Closed);
             }
-            (0..=u8::MAX)
-                .map(|offset| target.next_identifier.wrapping_add(offset))
-                .find(|identifier| !target.pending.contains_key(identifier))
-                .ok_or(ClientError::IdentifierExhausted)?
-        } else {
             if limit == 0 {
                 return Err(ClientError::InFlightLimit);
             }
-            match state.idle.get(&peer) {
-                Some(idle_peer) if idle_peer.expires_at > now => idle_peer.next_identifier,
-                Some(_) => {
-                    state.remove_idle(&peer);
-                    if state.active.len() + state.idle.len() >= state.max_tracked_peers {
-                        return Err(ClientError::PeerLimit);
-                    }
-                    0
+            let now = Instant::now();
+            state.evict_expired(now, &self.slots);
+            if let Some(target) = state.active.get(&peer) {
+                if target.pending.len() >= limit {
+                    return Err(ClientError::InFlightLimit);
                 }
-                None => {
-                    if state.active.len() + state.idle.len() >= state.max_tracked_peers {
-                        return Err(ClientError::PeerLimit);
-                    }
-                    0
-                }
+                let identifier = (0..=u8::MAX)
+                    .map(|offset| target.next_identifier.wrapping_add(offset))
+                    .find(|identifier| !target.pending.contains_key(identifier))
+                    .ok_or(ClientError::IdentifierExhausted)?;
+                break (state, identifier, None);
             }
+            if let Some(idle) = state.idle.get(&peer) {
+                let identifier = if idle.expires_at > now {
+                    idle.next_identifier
+                } else {
+                    0
+                };
+                break (state, identifier, None);
+            }
+            if let Ok(permit) = self.slots.try_acquire() {
+                break (state, 0, Some(permit));
+            }
+            if swept {
+                return Err(ClientError::PeerLimit);
+            }
+            drop(state);
+            self.reclaim_expired();
+            swept = true;
         };
         let packet = build(identifier)?;
+        if let Some(permit) = new_slot {
+            permit.forget();
+        }
         let header = packet.header();
         state.remove_idle(&peer);
         let target = state.active.entry(peer).or_default();
@@ -293,7 +328,7 @@ impl Registry {
         let Ok((header, _)) = Header::parse(packet) else {
             return false;
         };
-        let mut state = self.0.lock().expect("exchange registry poisoned");
+        let mut state = self.lock(peer);
         let Some(pending) = state
             .active
             .get_mut(&peer)
@@ -314,18 +349,21 @@ impl Registry {
             return false;
         };
         if let Some(sender) = pending.sender.take() {
+            drop(state);
             let _ = sender.send(Ok(response));
         }
         true
     }
 
     pub(crate) fn close(&self) {
-        let mut state = self.0.lock().expect("exchange registry poisoned");
-        state.closed = true;
-        for target in state.active.values_mut() {
-            for pending in target.pending.values_mut() {
-                if let Some(sender) = pending.sender.take() {
-                    let _ = sender.send(Err(ClientError::Closed));
+        self.closed.store(true, Ordering::Release);
+        for shard in &self.shards {
+            let state = std::mem::take(&mut *shard.lock().expect("exchange registry poisoned"));
+            for target in state.active.into_values() {
+                for pending in target.pending.into_values() {
+                    if let Some(sender) = pending.sender {
+                        let _ = sender.send(Err(ClientError::Closed));
+                    }
                 }
             }
         }
@@ -334,7 +372,10 @@ impl Registry {
 
 impl Lease {
     pub(crate) fn is_active(&self) -> bool {
-        let state = self.registry.0.lock().expect("exchange registry poisoned");
+        let state = self.registry.lock(self.peer);
+        if self.registry.closed.load(Ordering::Acquire) {
+            return false;
+        }
         state
             .active
             .get(&self.peer)
@@ -346,7 +387,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut state = self.registry.0.lock().expect("exchange registry poisoned");
+        let mut state = self.registry.lock(self.peer);
         let idle_next_id = if let Some(peer) = state.active.get_mut(&self.peer) {
             peer.pending.remove(&self.identifier);
             if peer.pending.is_empty() {
@@ -359,11 +400,10 @@ impl Drop for Lease {
         };
         if let Some(next_identifier) = idle_next_id {
             let now = Instant::now();
-            state.evict_expired(now);
-            if state.max_tracked_peers == 0 || state.idle_cursor_ttl.is_zero() {
-                return;
-            }
-            let Some(expires_at) = now.checked_add(state.idle_cursor_ttl) else {
+            state.evict_expired(now, &self.registry.slots);
+            let ttl = self.registry.idle_cursor_ttl;
+            let Some(expires_at) = now.checked_add(ttl).filter(|_| !ttl.is_zero()) else {
+                self.registry.slots.add_permits(1);
                 return;
             };
             state.remove_idle(&self.peer);
@@ -485,11 +525,10 @@ mod tests {
         assert_eq!(reg_a2.packet.header().identifier, 1);
         drop(reg_a2);
 
-        let state = registry.0.lock().unwrap();
-        assert!(state.active.contains_key(&active_peer));
-        assert!(state.idle.contains_key(&peer_a));
-        assert!(!state.idle.contains_key(&peer_b));
-        assert_eq!(state.active.len() + state.idle.len(), 2);
+        assert!(registry.lock(active_peer).active.contains_key(&active_peer));
+        assert!(registry.lock(peer_a).idle.contains_key(&peer_a));
+        assert!(!registry.lock(peer_b).idle.contains_key(&peer_b));
+        assert_eq!(registry.slots.available_permits(), 0);
     }
 
     #[test]
@@ -506,7 +545,7 @@ mod tests {
         drop(reg_a);
 
         // With idle_cursor_ttl == 0, completed peers are not retained in `idle`.
-        assert!(registry.0.lock().unwrap().idle.is_empty());
+        assert!(registry.lock(peer_a).idle.is_empty());
         let reg_b = registry
             .register(peer_b, b"secret", 4, |id| {
                 Request::access().seal(id, b"secret")
@@ -571,10 +610,49 @@ mod tests {
     }
 
     #[test]
-    fn expired_idle_cursors_are_reclaimed_after_ttl() {
-        let registry = Arc::new(Registry::new(Duration::from_millis(20), 16));
+    fn concurrent_endpoints_share_one_tracking_limit() {
+        let registry = Arc::new(Registry::new(DEFAULT_IDLE_CURSOR_TTL, 3));
+        let gate = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let attempts: Vec<_> = (0..8)
+                .map(|index| {
+                    let gate = &gate;
+                    let registry = &registry;
+                    scope.spawn(move || {
+                        let peer = SocketAddr::from(([127, 0, 0, 1], 1812 + index));
+                        gate.wait();
+                        registry.register(peer, b"secret", 1, |id| {
+                            Request::accounting().seal(id, b"secret")
+                        })
+                    })
+                })
+                .collect();
+            let mut accepted = 0;
+            for attempt in attempts {
+                match attempt.join().unwrap() {
+                    Ok(_) => accepted += 1,
+                    Err(ClientError::PeerLimit) => {}
+                    Err(other) => panic!("unexpected registration failure: {other}"),
+                }
+            }
+            assert_eq!(accepted, 3);
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_idle_cursors_are_reclaimed_after_ttl() {
+        let registry = Arc::new(Registry::new(Duration::from_millis(20), 2));
         let peer_a: SocketAddr = "127.0.0.1:1813".parse().unwrap();
-        let peer_b: SocketAddr = "127.0.0.2:1813".parse().unwrap();
+        let peer_b = (1813..=u16::MAX)
+            .map(|port| SocketAddr::from(([127, 0, 0, 2], port)))
+            .find(|peer| registry.shard(*peer) != registry.shard(peer_a))
+            .unwrap();
+        let keep_active = SocketAddr::from(([127, 0, 0, 3], 1813));
+        let active = registry
+            .register(keep_active, b"secret", 4, |id| {
+                Request::accounting().seal(id, b"secret")
+            })
+            .unwrap();
 
         let r0 = registry
             .register(peer_a, b"secret", 4, |id| {
@@ -585,18 +663,20 @@ mod tests {
         drop(r0);
 
         // Still retained within TTL.
-        assert!(registry.0.lock().unwrap().idle.contains_key(&peer_a));
+        assert!(registry.lock(peer_a).idle.contains_key(&peer_a));
 
-        std::thread::sleep(Duration::from_millis(35));
+        tokio::time::advance(Duration::from_millis(20)).await;
 
-        // Activity on another peer lazily sweeps the expired entry.
+        // A full registry must reclaim an expired slot even in another shard.
         let rb = registry
             .register(peer_b, b"secret", 4, |id| {
                 Request::accounting().seal(id, b"secret")
             })
             .unwrap();
+        assert!(!registry.lock(peer_a).idle.contains_key(&peer_a));
+        drop(active);
         drop(rb);
-        assert!(!registry.0.lock().unwrap().idle.contains_key(&peer_a));
+        tokio::time::advance(Duration::from_millis(20)).await;
 
         // After TTL expiry, peer_a starts fresh at 0.
         let r_fresh = registry
@@ -613,7 +693,11 @@ mod tests {
         let peer: SocketAddr = "127.0.0.1:1899".parse().unwrap();
         let err = registry.register(peer, b"secret", 4, |_| Err(CodecError::WrongPacketType));
         assert!(matches!(err, Err(ClientError::Codec(_))));
-        let state = registry.0.lock().unwrap();
+        assert_eq!(
+            registry.slots.available_permits(),
+            DEFAULT_MAX_TRACKED_PEERS
+        );
+        let state = registry.lock(peer);
         assert!(!state.active.contains_key(&peer));
         assert!(!state.idle.contains_key(&peer));
     }

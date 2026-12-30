@@ -35,9 +35,9 @@
 //! loop so that a denied peer costs no more than the `accept()`
 //! plus the store lookup — no spawn, no `TcpStream` handed off,
 //! no per-task buffer. Implementations are expected to keep the
-//! check cheap (CIDR match, in-memory rate limiter); a slow
-//! backend should front itself with `CachedStore` or do its own
-//! work asynchronously.
+//! check cheap (CIDR match, in-memory rate limiter). `CachedStore`
+//! caches UDP lookups only. Put database-backed authorization in
+//! the post-handshake certificate lookup.
 //!
 //! [`ClientStore::admit_radsec`]:
 //!     super::store::ClientStore::admit_radsec
@@ -54,11 +54,10 @@
 //!
 //! # Concurrency
 //!
-//! Slice 2 is **sequential per connection**: read one packet,
-//! dispatch, write reply, read next. Pipelining multiple in-flight
-//! requests on a single connection is a future enhancement; the
-//! UDP transport already covers the high-fan-out workload, and
-//! NAS devices typically open one RadSec connection per device.
+//! One task owns TLS and validates frames in wire order. Up to a
+//! configured number of handlers run concurrently on each connection.
+//! Responses are written in completion order. At capacity the driver
+//! stops reading, leaving TCP to apply backpressure.
 
 #![allow(clippy::doc_markdown, clippy::too_many_lines)]
 
@@ -75,6 +74,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
+use crate::codec::header::Header;
 #[cfg(feature = "metrics")]
 use crate::obs::metrics;
 #[cfg(test)]
@@ -88,6 +88,8 @@ use super::handler::Handler;
 use super::pipeline::{self, Dispatched, Validated};
 use super::role::ListenerRole;
 use super::store::ClientStore;
+
+pub(crate) const DEFAULT_MAX_IN_FLIGHT_RADSEC: usize = 8;
 
 /// How often the connection driver requests a TLS 1.3 traffic-key
 /// update on a long-running session (RFC 8446 §4.6.3). Matches
@@ -301,6 +303,7 @@ pub(crate) async fn serve_radsec<S, H>(
     registry: Arc<ConnectionRegistry>,
     role: ListenerRole,
     status_policy: Arc<super::status::StatusServerPolicy>,
+    max_in_flight: usize,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
@@ -329,10 +332,8 @@ where
                 //
                 // The await briefly serializes the accept loop;
                 // implementations are expected to keep `admit_radsec`
-                // cheap (CIDR check, in-memory rate limiter). A
-                // store with an inherently slow admission policy
-                // should front it with `CachedStore` or spawn its
-                // own work internally. Select on shutdown so a stalled
+                // cheap (CIDR check, in-memory rate limiter).
+                // Select on shutdown so a stalled
                 // admission check never blocks graceful server teardown.
                 let admitted = tokio::select! {
                     biased;
@@ -348,9 +349,7 @@ where
                     drop(stream);
                     continue;
                 }
-                // Disable Nagle: RADIUS replies are small and
-                // request/response is naturally serialized, so any
-                // coalescing buys nothing and just adds latency.
+                // Disable Nagle to avoid delaying small RADIUS replies.
                 let _ = stream.set_nodelay(true);
                 // Enable TCP keepalive so half-open connections
                 // (NAT timeout, NAS power-cycle, …) get reaped
@@ -366,7 +365,7 @@ where
                 connections.spawn(async move {
                     if let Err(_e) = handle_connection(
                         stream, peer, tls_ctx, store, handler, cache, registry,
-                        role, status_policy, conn_shutdown,
+                        role, status_policy, max_in_flight, conn_shutdown,
                     ).await {
                         debug!(event = "radsec_connection_error", %peer, error = ?_e);
                     }
@@ -398,6 +397,7 @@ async fn handle_connection<S, H>(
     registry: Arc<ConnectionRegistry>,
     role: ListenerRole,
     status_policy: Arc<super::status::StatusServerPolicy>,
+    max_in_flight: usize,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
@@ -469,23 +469,30 @@ where
     // Register with the connection registry so a revocation can
     // tear the connection down. The guard removes the entry on
     // task exit.
-    let (_guard, close_rx) = registry.register(client.id());
+    let (guard, close_rx) = registry.register(client.id());
 
     // Step 4: per-frame loop. Routed through a helper so every
     // exit path lands at the graceful-shutdown block below.
-    let loop_result = run_frame_loop(
-        &mut conn,
+    let session = Arc::new(Session {
         peer,
         local,
-        &client,
-        handler.as_ref(),
-        cache.as_ref(),
+        client,
+        handler,
+        cache,
         role,
-        status_policy.as_ref(),
+        status_policy,
+    });
+    let mut requests = JoinSet::new();
+    let loop_result = run_frame_loop(
+        &mut conn,
+        session,
+        &mut requests,
+        max_in_flight,
         close_rx,
         shutdown,
     )
     .await;
+    drop(guard);
 
     // Step 5: best-effort graceful close. Send `close_notify` and
     // flush any produced ciphertext so the peer logs a clean
@@ -494,7 +501,19 @@ where
     // layer is already done and a misbehaving peer must not be
     // allowed to delay teardown.
     let _ = conn.shutdown_clean().await;
+    drop(conn);
+    while requests.join_next().await.is_some() {}
     loop_result
+}
+
+struct Session<H> {
+    peer: SocketAddr,
+    local: SocketAddr,
+    client: Arc<Client>,
+    handler: Arc<H>,
+    cache: Arc<DedupCache>,
+    role: ListenerRole,
+    status_policy: Arc<super::status::StatusServerPolicy>,
 }
 
 /// Per-frame read/dispatch/write loop. Returns when the peer
@@ -504,19 +523,18 @@ where
 #[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
 async fn run_frame_loop<H: Handler>(
     conn: &mut AsyncTls,
-    peer: SocketAddr,
-    local: SocketAddr,
-    client: &Arc<Client>,
-    handler: &H,
-    cache: &DedupCache,
-    role: ListenerRole,
-    status_policy: &super::status::StatusServerPolicy,
+    session: Arc<Session<H>>,
+    requests: &mut JoinSet<Dispatched>,
+    max_in_flight: usize,
     mut close_rx: oneshot::Receiver<()>,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
+    let peer = session.peer;
+    let client = &session.client;
     let mut frames = FrameReader::new();
     let mut last_key_update = std::time::Instant::now();
-    loop {
+    let mut draining = false;
+    while !draining || !requests.is_empty() {
         // Long-running TLS 1.3 sessions get a periodic traffic-key
         // update (RFC 8446 §4.6.3). No-op below TLS 1.3 and when
         // an update is already in flight, so the check is cheap
@@ -545,16 +563,19 @@ async fn run_frame_loop<H: Handler>(
 
         tokio::select! {
             biased;
-            () = wait_for_shutdown(&mut shutdown) => {
-                debug!(event = "radsec_shutdown", %peer, client = ?client.id());
-                return Ok(());
-            }
             _ = &mut close_rx => {
                 debug!(event = "radsec_revoked", %peer, client = ?client.id());
                 count!(metrics::RADSEC_REVOCATIONS_APPLIED);
                 return Ok(());
             }
-            res = frames.read(conn) => {
+            () = wait_for_shutdown(&mut shutdown), if !draining => {
+                debug!(event = "radsec_shutdown", %peer, client = ?client.id());
+                draining = true;
+            }
+            Some(result) = requests.join_next(), if !requests.is_empty() => {
+                write_outcome(conn, peer, client, result.map_err(io::Error::other)?).await?;
+            }
+            res = frames.read(conn), if !draining && requests.len() < max_in_flight => {
                 let frame = match res {
                     Ok(Some(frame)) => frame,
                     Ok(None) => {
@@ -566,41 +587,39 @@ async fn run_frame_loop<H: Handler>(
                         return Ok(());
                     }
                 };
-                if let Err(_e) = process_frame(
-                    conn,
-                    frame,
-                    peer,
-                    local,
-                    client,
-                    handler,
-                    cache,
-                    role,
-                    status_policy,
-                )
-                .await
-                {
-                    debug!(event = "radsec_dispatch_error", %peer, error = ?_e);
-                    return Ok(());
-                }
+                let (header, attrs) = validate_frame(frame, peer, client, session.role)?;
+                let attrs = attrs.to_vec();
+                let session = Arc::clone(&session);
+                requests.spawn(async move {
+                    pipeline::dispatch_validated(
+                        header,
+                        &attrs,
+                        session.peer,
+                        session.local,
+                        &session.client,
+                        session.handler.as_ref(),
+                        &session.cache,
+                        Some(pipeline::StatusServerContext {
+                            role: session.role,
+                            transport: super::status::StatusTransport::Radsec,
+                            policy: &session.status_policy,
+                        }),
+                    ).await
+                });
             }
         }
     }
+    Ok(())
 }
 
-/// Validate and dispatch one RADIUS frame, then write the sealed
-/// reply (if any) back over the TLS session.
-#[allow(clippy::used_underscore_binding, clippy::too_many_arguments)]
-async fn process_frame<H: Handler>(
-    conn: &mut AsyncTls,
-    datagram: &[u8],
+#[allow(clippy::used_underscore_binding)]
+#[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
+fn validate_frame<'a>(
+    datagram: &'a [u8],
     peer: SocketAddr,
-    local: SocketAddr,
-    client: &Arc<Client>,
-    handler: &H,
-    cache: &DedupCache,
+    client: &Client,
     role: ListenerRole,
-    status_policy: &super::status::StatusServerPolicy,
-) -> io::Result<()> {
+) -> io::Result<(Header, &'a [u8])> {
     // Steps 1–3: transport-agnostic header + authenticator
     // validation. Inside an authenticated TLS session, any
     // validation failure is a teardown condition rather than a
@@ -718,28 +737,28 @@ async fn process_frame<H: Handler>(
         len = datagram.len(),
     );
     count!(metrics::REQUESTS_DISPATCHED, "code" => header.code.0.to_string());
+    Ok((header, attrs))
+}
 
-    // Steps 4–5: dedup-aware dispatch. Cache hit replays the
-    // previously-sent reply; cache miss either short-circuits a
-    // Status-Server probe through the configured policy or runs
-    // the handler, seals, caches, and returns the sealed bytes.
-    let outcome = pipeline::dispatch_validated(
-        header,
-        attrs,
-        peer,
-        local,
-        client,
-        handler,
-        cache,
-        Some(pipeline::StatusServerContext {
-            role,
-            transport: super::status::StatusTransport::Radsec,
-            policy: status_policy,
-        }),
-    )
-    .await;
-
+#[allow(clippy::used_underscore_binding)]
+#[cfg_attr(not(feature = "tracing"), allow(unused_variables))]
+async fn write_outcome(
+    conn: &mut AsyncTls,
+    peer: SocketAddr,
+    client: &Client,
+    outcome: Dispatched,
+) -> io::Result<()> {
     match outcome {
+        Dispatched::DedupCapacity => {
+            debug!(
+                event = "radsec_drop",
+                reason = "dedup_capacity",
+                %peer,
+                client = ?client.id(),
+            );
+            count!(metrics::PACKETS_DROPPED, "reason" => "dedup_capacity");
+            Ok(())
+        }
         Dispatched::Replay {
             bytes,
             code: _code,
@@ -1023,6 +1042,101 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn bounded_pipelining_completes_out_of_order_and_drains() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::sync::Semaphore;
+        use tokio::time::timeout;
+
+        struct Gated {
+            active: AtomicUsize,
+            entered: Semaphore,
+            first: Semaphore,
+            rest: Semaphore,
+        }
+        impl Handler for Gated {
+            async fn handle(&self, request: Request<'_>) -> HandlerResult {
+                assert!(self.active.fetch_add(1, Ordering::SeqCst) < 3);
+                self.entered.add_permits(1);
+                let gate = if request.identifier() == 0 {
+                    &self.first
+                } else {
+                    &self.rest
+                };
+                gate.acquire().await.unwrap().forget();
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                HandlerResult::Reply(request.reply(Code::ACCESS_ACCEPT))
+            }
+        }
+
+        async fn read_id(pump: &mut ClientPump) -> u8 {
+            let mut header = [0; 4];
+            pump.read_exact(&mut header).await.unwrap();
+            assert_eq!(header[0], Code::ACCESS_ACCEPT.0);
+            let length = usize::from(u16::from_be_bytes([header[2], header[3]]));
+            pump.read_exact(&mut vec![0; length - 4]).await.unwrap();
+            header[1]
+        }
+
+        let handler = Arc::new(Gated {
+            active: AtomicUsize::new(0),
+            entered: Semaphore::new(0),
+            first: Semaphore::new(0),
+            rest: Semaphore::new(0),
+        });
+        let pki = build_pki();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let store = StaticClients::builder()
+            .add(
+                IpCidr::host(Ipv4Addr::LOCALHOST.into()),
+                Arc::new(Client::new(b"radsec".as_slice())),
+            )
+            .build();
+        let (shutdown, rx) = watch::channel(false);
+        let server = tokio::spawn(serve_radsec(
+            listener,
+            TlsContext::server(&pki.server_chain_pem, &pki.server_key_pem, &pki.ca_pem).unwrap(),
+            Arc::new(store),
+            Arc::clone(&handler),
+            Arc::new(DedupCache::new(Duration::from_secs(30))),
+            Arc::new(ConnectionRegistry::default()),
+            ListenerRole::Any,
+            Arc::new(crate::server::StatusServerPolicy::Enabled),
+            3,
+            rx,
+        ));
+        let ssl = client_side::builder(&pki.ca_pem)
+            .unwrap()
+            .with_client_cert(&pki.client_chain_pem, &pki.client_key_pem)
+            .unwrap()
+            .build()
+            .unwrap();
+        let mut pump = ClientPump::new(TcpStream::connect(addr).await.unwrap(), ssl);
+        timeout(Duration::from_secs(3), async {
+            pump.handshake().await.unwrap();
+            let frames: Vec<_> = (0..8)
+                .flat_map(|id| build_access_request(id, b"radsec").1)
+                .collect();
+            pump.write_all(&frames).await.unwrap();
+            handler.entered.acquire_many(3).await.unwrap().forget();
+            handler.rest.add_permits(7);
+            let mut replies = Vec::new();
+            for _ in 1..8 {
+                replies.push(read_id(&mut pump).await);
+            }
+            replies.sort_unstable();
+            assert_eq!(replies, [1, 2, 3, 4, 5, 6, 7]);
+            shutdown.send(true).unwrap();
+            tokio::task::yield_now().await;
+            handler.first.add_permits(1);
+            assert_eq!(read_id(&mut pump).await, 0);
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .expect("pipelined request or drain stalled");
     }
 
     #[tokio::test(flavor = "current_thread")]

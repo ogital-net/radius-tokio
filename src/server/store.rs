@@ -22,9 +22,11 @@
 //!   in this crate refers to an authorised configuration entry —
 //!   never to a raw wire address.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::task::Poll;
 
 use super::client::Client;
 
@@ -34,10 +36,18 @@ use super::client::Client;
 /// Implementations must be `Send + Sync + 'static`: the server holds
 /// the store inside an `Arc` and shares it across all worker tasks.
 pub trait ClientStore: Send + Sync + 'static {
+    /// Optional nonblocking admission check on the UDP receive loop.
+    /// `Ready(None)` is a definitive denial. `Pending` defers to
+    /// [`Self::lookup_udp`] on a bounded worker. Do not start I/O or
+    /// register a waker here. Async stores need not implement this.
+    fn lookup_udp_now(&self, _src: SocketAddr) -> Poll<Option<Arc<Client>>> {
+        Poll::Pending
+    }
+
     /// Resolve a UDP packet's source address to a [`Client`].
     ///
     /// Returning `None` causes the packet to be silently dropped per
-    /// RFC 2865 §3, before any allocation beyond the receive buffer.
+    /// RFC 2865 §3. Lookups may run concurrently for different datagrams.
     fn lookup_udp(&self, src: SocketAddr) -> impl Future<Output = Option<Arc<Client>>> + Send;
 
     /// Pre-handshake admission for a `RadSec` (RFC 6614)
@@ -217,17 +227,21 @@ fn mask_v6(addr: Ipv6Addr, prefix_len: u8) -> Ipv6Addr {
 
 /// Immutable, CIDR-keyed [`ClientStore`].
 ///
-/// Built up front via [`StaticClients::builder`]. Lookup is a linear
-/// scan over the entries — fine for the small tables this is meant
-/// for (a few hundred entries at most). Larger deployments should
-/// implement [`ClientStore`] directly with their own data structure.
+/// Built up front via [`StaticClients::builder`]. Large host-only tables
+/// use an address index. Small tables and networks are scanned in order.
 ///
 /// Entries are searched in insertion order; the first matching CIDR
 /// wins, so callers should add more-specific prefixes before broader
 /// ones.
 #[derive(Debug)]
 pub struct StaticClients {
-    entries: Vec<(IpCidr, Arc<Client>)>,
+    entries: StaticEntries,
+}
+
+#[derive(Debug)]
+enum StaticEntries {
+    Ordered(Vec<(IpCidr, Arc<Client>)>),
+    Hosts(HashMap<IpAddr, Arc<Client>>),
 }
 
 impl StaticClients {
@@ -238,16 +252,25 @@ impl StaticClients {
             entries: Vec::new(),
         }
     }
+
+    fn find(&self, ip: IpAddr) -> Option<&Arc<Client>> {
+        match &self.entries {
+            StaticEntries::Hosts(hosts) => hosts.get(&ip),
+            StaticEntries::Ordered(entries) => entries
+                .iter()
+                .find(|(cidr, _)| cidr.contains(ip))
+                .map(|(_, client)| client),
+        }
+    }
 }
 
 impl ClientStore for StaticClients {
+    fn lookup_udp_now(&self, src: SocketAddr) -> Poll<Option<Arc<Client>>> {
+        Poll::Ready(self.find(src.ip()).cloned())
+    }
+
     fn lookup_udp(&self, src: SocketAddr) -> impl Future<Output = Option<Arc<Client>>> + Send {
-        let result = self
-            .entries
-            .iter()
-            .find(|(cidr, _)| cidr.contains(src.ip()))
-            .map(|(_, client)| Arc::clone(client));
-        async move { result }
+        std::future::ready(self.find(src.ip()).cloned())
     }
 
     /// `StaticClients` admits a `RadSec` peer iff its source IP
@@ -256,8 +279,7 @@ impl ClientStore for StaticClients {
     /// known up front.
     #[cfg(feature = "radsec")]
     fn admit_radsec(&self, src: SocketAddr) -> impl Future<Output = bool> + Send {
-        let allow = self.entries.iter().any(|(cidr, _)| cidr.contains(src.ip()));
-        async move { allow }
+        std::future::ready(self.find(src.ip()).is_some())
     }
 
     /// `StaticClients` resolves the post-handshake client by source
@@ -295,9 +317,22 @@ impl StaticClientsBuilder {
     /// Finish building the table.
     #[must_use]
     pub fn build(self) -> StaticClients {
-        StaticClients {
-            entries: self.entries,
-        }
+        let entries = if self.entries.len() >= 64
+            && self.entries.iter().all(|(cidr, _)| {
+                matches!(
+                    (cidr.network, cidr.prefix_len),
+                    (IpAddr::V4(_), 32) | (IpAddr::V6(_), 128)
+                )
+            }) {
+            let mut hosts = HashMap::with_capacity(self.entries.len());
+            for (cidr, client) in self.entries {
+                hosts.entry(cidr.network).or_insert(client);
+            }
+            StaticEntries::Hosts(hosts)
+        } else {
+            StaticEntries::Ordered(self.entries)
+        };
+        StaticClients { entries }
     }
 }
 
@@ -312,6 +347,31 @@ mod tests {
 
     fn v6(s: &str) -> IpAddr {
         IpAddr::V6(Ipv6Addr::from_str(s).unwrap())
+    }
+
+    #[test]
+    fn indexed_hosts_and_mixed_networks_preserve_first_match() {
+        let first = Arc::new(Client::new(b"first".as_slice()));
+        let second = Arc::new(Client::new(b"second".as_slice()));
+        let peer = SocketAddr::from(([10, 0, 0, 1], 1812));
+        for prefix in [8, 32] {
+            let mut builder = StaticClients::builder()
+                .add(IpCidr::new(peer.ip(), prefix).unwrap(), Arc::clone(&first));
+            for host in 1..=100 {
+                builder = builder.add(
+                    IpCidr::host(Ipv4Addr::new(10, 0, 0, host).into()),
+                    Arc::clone(&second),
+                );
+            }
+            let store = builder.build();
+            assert!(
+                matches!(store.lookup_udp_now(peer), Poll::Ready(Some(client)) if Arc::ptr_eq(&client, &first))
+            );
+            assert!(matches!(
+                store.lookup_udp_now(SocketAddr::from(([11, 0, 0, 1], 1812))),
+                Poll::Ready(None)
+            ));
+        }
     }
 
     #[test]

@@ -218,6 +218,45 @@ async fn main() -> std::io::Result<()> {
 # fn main() {}
 ```
 
+### Database-backed servers
+
+Wrap an asynchronous UDP `ClientStore` in `CachedStore` to coalesce
+lookups by source IP and cache both positive and negative results.
+Choose the client TTL for your revocation policy. Expired credentials
+are not served while a query is pending. `StaticClients` and warm cache
+hits use `ClientStore::lookup_udp_now` on the receive loop. An in-memory
+store can implement this optional method too; `Poll::Pending` delegates
+to `lookup_udp` on a bounded task. Never block the receive loop on I/O.
+
+| `ServerBuilder` option | Default | At capacity |
+| --- | ---: | --- |
+| `max_pending_udp_lookups` | 32 per listener | Drop additional unresolved datagrams, including single-flight waiters. Warm clients can still proceed. |
+| `max_in_flight_udp` | 1,024 per listener | Drop excess admitted packets before starting a handler. |
+| `max_in_flight_radsec_per_connection` | 8 per connection | Pause TLS reads until a request completes. Set to 1 for ordered handlers and replies. |
+| `dedup_cache_bytes` | 64 MiB per listener | Drop new requests before handler work. Keep unexpired replies available for retransmissions. |
+
+Size lookup concurrency for the database connections available **across
+all listeners**, leaving room for handler queries. For example, with two
+UDP listeners sharing a 16-connection pool, `max_pending_udp_lookups(4)`
+leaves eight connections for other work if each lookup uses one. Bound
+database work in the pool and set query deadlines there. Shutdown cancels
+unresolved UDP lookups and drains admitted handlers; a blocking query
+already running in `spawn_blocking` cannot be cancelled. See the
+[SQLite example](examples/sqlite_clients.rs). RadSec pre-handshake
+admission is still inline: use a cheap local check and put expensive
+authorization in `lookup_radsec_by_cert`.
+
+**Reply cache sizing.** Keep `dedup_ttl` (default 30 s) long enough for
+the NAS retry window. Budget the unique replies in that window at their
+sealed size plus 320 bytes each, plus 4,416 bytes per concurrent new
+request and headroom for bursts. For 4,000 unique 38-byte replies/s,
+30 seconds of replies cost about 41 MiB before in-flight reservations.
+The budget is not preallocated and does not cap process RSS. Expired
+entries are reclaimed on access and by a periodic sweep, including when
+idle. `Duration::ZERO` disables retention and allows retries to reach
+the handler again. Replay protection is not durable: make database writes
+idempotent across restarts, expiry, and changes of endpoint.
+
 ### Reading attributes — `AttributesView`
 
 `Request`, the EAP crate's `Outer` (passed to credential lookups)
@@ -472,6 +511,8 @@ under the `radius_tokio` target / metric prefix:
 - `packets_dropped{reason=…}`, `requests_dispatched{code=…}`,
   `replies_sent{code=…}`, `dedup_hits`, `send_errors`,
   `handler_duration_seconds` (histogram).
+- Pressure-related drop reasons: `lookup_capacity` (pending UDP clients),
+  `overloaded` (admitted UDP work), and `dedup_capacity` (reply budget).
 - RadSec-specific: `radsec_connections`, `radsec_admit_rejects`,
   `radsec_handshake_failures`, `radsec_cert_lookup_failures`,
   `radsec_revocations_applied`.
@@ -488,7 +529,8 @@ disabled — there is no runtime cost.
 
 **Rust 1.83.** Required for return-position `impl Trait` in traits;
 used pervasively for `async fn` in traits without `async-trait`.
-Pinned via `rust-version` in each `Cargo.toml`.
+Pinned via `rust-version` in each `Cargo.toml`. This applies to the
+libraries; use stable Rust for tests, benchmarks, and examples.
 
 ## Platforms & testing
 
@@ -522,10 +564,11 @@ checking.
 
 ## Performance
 
-End-to-end UDP throughput with a no-op handler on a containerised
-ARM host: **239 k req/s, p99 = 42 µs** (target: > 200 k req/s,
-p99 < 50 µs). See [`BENCHMARKS.md`](BENCHMARKS.md) for the full
-methodology, hardware, and per-component numbers.
+The UDP benchmark reports verified completions, retries, timeouts,
+latency under load, and Linux process memory. It includes a cached
+SQLite client store and a database write per handler as an optional
+workload. See [BENCHMARKS.md](BENCHMARKS.md) for commands, results,
+and the cost of running with a tight replay budget.
 
 ## Non-goals
 

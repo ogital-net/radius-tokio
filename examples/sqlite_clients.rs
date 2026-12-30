@@ -19,6 +19,11 @@
 //! 2. Wrap the result in [`CachedStore`] so the steady-state hot
 //!    path stays in memory. The cache absorbs both repeat hits from
 //!    a chatty NAS and repeat misses from a port-scanner.
+//! 3. Bound pending UDP lookups to the available database connections.
+//!    This example has one connection and one listener. If listeners
+//!    share a pool, budget across them and reserve capacity for handlers.
+//!    Set driver deadlines: cancelling an async lookup cannot interrupt
+//!    an already running blocking query.
 //!
 //! Plug the wrapped store into `Server::builder().clients(...)` —
 //! the rest of the pipeline doesn't know or care that there is a
@@ -101,14 +106,13 @@ impl ClientStore for SqliteClients {
             // free to drive other futures.
             let secret: Option<Vec<u8>> = tokio::task::spawn_blocking(move || {
                 let conn = conn.lock().expect("sqlite mutex poisoned");
-                conn.query_row(
-                    "SELECT secret FROM clients WHERE ip = ?1",
-                    params![ip],
-                    |row| row.get::<_, Vec<u8>>(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
+                conn.prepare_cached("SELECT secret FROM clients WHERE ip = ?1")
+                    .and_then(|mut statement| {
+                        statement.query_row(params![ip], |row| row.get::<_, Vec<u8>>(0))
+                    })
+                    .optional()
+                    .ok()
+                    .flatten()
             })
             .await
             .ok()
@@ -179,9 +183,11 @@ async fn main() {
     //
     // ```ignore
     // Server::builder()
-    //     .clients(Arc::new(store))
+    //     .clients(store)
+    //     .max_pending_udp_lookups(1)
     //     .handler(MyHandler)
     //     .listen_udp("0.0.0.0:1812".parse()?)
+    //     .build()?
     //     .run()
     //     .await?;
     // ```

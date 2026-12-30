@@ -31,6 +31,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
@@ -127,14 +128,22 @@ impl CacheState {
         }
     }
 
-    fn action(&mut self, key: IpAddr, now: Instant, capacity: usize) -> Action {
+    fn lookup(&mut self, key: IpAddr, now: Instant) -> Poll<Option<Arc<Client>>> {
         self.evict_expired(now);
         match self.entries.get(&key) {
             Some(Slot::Resolved { value, expires_at }) if *expires_at > now => {
-                return Action::Hit(value.clone());
+                Poll::Ready(value.clone())
             }
-            Some(Slot::Pending(tx)) => return Action::Wait(tx.subscribe()),
-            _ => {}
+            _ => Poll::Pending,
+        }
+    }
+
+    fn action(&mut self, key: IpAddr, now: Instant, capacity: usize) -> Action {
+        if let Poll::Ready(value) = self.lookup(key, now) {
+            return Action::Hit(value);
+        }
+        if let Some(Slot::Pending(tx)) = self.entries.get(&key) {
+            return Action::Wait(tx.subscribe());
         }
         self.remove(&key);
         if self.entries.len() >= capacity {
@@ -260,11 +269,18 @@ impl<S> Drop for PendingLookup<'_, S> {
 }
 
 impl<S: ClientStore> ClientStore for CachedStore<S> {
+    fn lookup_udp_now(&self, src: SocketAddr) -> Poll<Option<Arc<Client>>> {
+        let result = self.lock_state().lookup(src.ip(), Instant::now());
+        if result.is_ready() {
+            trace!(event = "client_cache_hit", %src);
+            count!(metrics::CLIENT_CACHE_HITS);
+        }
+        result
+    }
+
     fn lookup_udp(&self, src: SocketAddr) -> impl Future<Output = Option<Arc<Client>>> + Send {
         let key = src.ip();
-        let now = Instant::now();
-
-        let action = self.lock_state().action(key, now, self.capacity);
+        let action = self.lock_state().action(key, Instant::now(), self.capacity);
 
         if matches!(action, Action::Hit(_)) {
             trace!(event = "client_cache_hit", %src);

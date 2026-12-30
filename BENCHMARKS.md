@@ -15,11 +15,12 @@ baseline a change must not regress against.
 ## Running the benches
 
 ```sh
-cargo bench --bench codec_decode
-cargo bench --bench codec_encode
-cargo bench --bench crypto_primitives
-cargo bench --bench client_store
-cargo bench --bench roundtrip
+cargo bench --locked --bench codec_decode
+cargo bench --locked --bench codec_encode
+cargo bench --locked --bench crypto_primitives
+cargo bench --locked --bench client_store
+cargo bench --locked --bench roundtrip
+cargo bench --locked --bench server_udp
 ```
 
 Criterion's full default cycle (warm-up + sample collection per case)
@@ -101,8 +102,9 @@ MD5 path; the gap closes at larger packets.
 ### `client_store` — `StaticClients` lookup
 
 Source: [benches/client_store.rs](benches/client_store.rs).
-`StaticClients` is a linear scan; both axes confirm the expected
-O(n) behaviour.
+The historical baseline used a linear scan. Current host-only tables
+with at least 64 entries are indexed by address. Small or mixed CIDR
+tables retain insertion-order scans; in both cases the first match wins.
 
 | Entries | Hit (last)    | Miss          |
 |--------:|---------------|---------------|
@@ -202,8 +204,8 @@ alongside the bench scaffolding:
 Source: [examples/dhat_hot_path.rs](examples/dhat_hot_path.rs).
 
 ```sh
-cargo run --release --example dhat_hot_path -- owned     # default
-cargo run --release --example dhat_hot_path -- recycled  # buffer reuse
+cargo run --release --locked --example dhat_hot_path -- owned     # default
+cargo run --release --locked --example dhat_hot_path -- recycled  # buffer reuse
 # writes ./dhat-heap.json (open in dhat/dh_view.html)
 ```
 
@@ -245,15 +247,96 @@ those are architectural and not addressed by this change.
 
 ## End-to-end UDP latency + throughput
 
-Source: [benches/server_udp.rs](benches/server_udp.rs). Spins up a
-real `Server` with a no-op `Access-Accept` handler on `127.0.0.1`,
-then drives traffic from a separate test client.
+Source: [benches/server_udp.rs](benches/server_udp.rs). A real UDP
+server and closed-loop clients share one Tokio runtime. Each socket has
+one outstanding request. The driver reuses a packet buffer, generates
+unique requests, verifies response authenticators and retries identical
+bytes once after 100 ms. A second missed deadline counts as a timeout.
+Goodput counts only verified completions. RTT includes retries but not
+final timeouts, so **read the timeout count alongside p99**. Histograms
+use fixed space per client (1 us buckets through 10 ms, then 1 ms).
+
+### Reproducing the workloads
 
 ```sh
-cargo bench --bench server_udp
+RADIUS_BENCH_WORKERS=1 cargo bench --locked --bench server_udp
+RADIUS_BENCH_WORKERS=4 cargo bench --locked --bench server_udp
+
+RADIUS_BENCH_SQLITE=true RADIUS_BENCH_WORKERS=4 RADIUS_BENCH_SECONDS=65 \
+  cargo bench --locked --bench server_udp
+
+RADIUS_BENCH_SQLITE=true RADIUS_BENCH_WORKERS=4 RADIUS_BENCH_SECONDS=6 \
+  RADIUS_BENCH_TTL_MS=2000 RADIUS_BENCH_CACHE_BYTES=1048576 \
+  cargo bench --locked --bench server_udp
 ```
 
-### Sequential roundtrip latency (one in-flight request at a time)
+The quick run warms up with 256 requests, then measures 10,000 sequential
+requests and 5,000 per concurrent client, with a 15 s cutoff per phase.
+Positive `RADIUS_BENCH_SECONDS` selects a timed concurrent run instead.
+Run for at least twice the replay TTL when checking steady state. Worker
+count is not CPU affinity. The driver, server, SQLite, blocking workers
+and allocator all contribute to Linux `VmRSS` and peak `VmHWM`.
+
+SQLite mode uses the existing bundled `rusqlite` dev dependency and one
+in-memory connection. `CachedStore` reads secrets by IP and each handler
+increments a SQL counter before replying. The configurable delay is added
+before each database operation, outside the connection lock. This exercises
+asynchronous latency and serialized SQL, not durable writes or remote DB
+throughput. On Linux clients use distinct loopback IPs (up to 254); other
+platforms share a single IP and therefore one client cache key.
+
+| `RADIUS_BENCH_` suffix | Default | Meaning |
+| --- | ---: | --- |
+| `WORKERS`, `CLIENTS` | up to 4, 16 | Tokio workers and concurrent UDP sockets |
+| `SQLITE`, `SECONDS` | false, 0 | No-op smoke test; SQLite defaults to a 5 s timed run |
+| `DB_MS`, `CLIENT_TTL_MS` | 2, 250 | Simulated query delay and positive client-cache TTL in SQLite mode |
+| `TTL_MS`, `CACHE_BYTES` | 30000, 67108864 | Reply TTL and storage budget for one listener |
+| `LOOKUPS`, `IN_FLIGHT` | 32, 1024 | Pending UDP lookups and admitted packet limits |
+
+### Performance branch measurements
+
+Debian 13, Linux ARM64 dev container, Rust 1.100 release profile, four
+Tokio workers, 16 sockets. Each row is a separate run. The 6 s rows
+change only the cache budget. Short TTLs are for pressure testing, not
+a recommendation for NAS retry settings.
+
+| Workload | Completed | Retries | Timeouts | Replies/s | Loaded p99 | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No-op, short concurrent phase | 80,000 | 0 | 0 | 270,791 | 142 us | 24.0 MiB |
+| SQLite, 65 s, 30 s TTL, 64 MiB | 252,427 | 0 | 0 | 3,883 | 7.739 ms | 37.3 MiB |
+| SQLite, 6 s, 2 s TTL, 8 MiB | 23,562 | 0 | 0 | 3,925 | 7.599 ms | 11.5 MiB |
+| SQLite, 6 s, 2 s TTL, 1 MiB | 8,751 | 315 | 283 | 1,411 | 8.493 ms | 9.5 MiB |
+
+In all three SQLite runs the post-drain update count matched completions.
+That is an observation, not an exactly-once guarantee. The smallest cache
+preserved previous replies by declining new work before writes. It also
+lost throughput and pushed p99.9 to 110 ms. Size for distinct replies
+within the retry window, not just concurrent tasks. The no-op sequential
+p99 was 15 us in the same run as the 142 us loaded p99. The revised driver
+includes request generation and response verification in total wall time;
+do not compare its figures directly with the old prebuilt-packet driver.
+
+### Isolated comparisons against `78c4c39`
+
+These are local release-mode diagnostics, not end-to-end capacity claims:
+
+- With one cold lookup held open and the only lookup slot occupied, all
+  100 warm requests completed before release (p99 8 us, one backend read
+  including warm-up). The original loop stalled until release, about 14 ms.
+- `client_store` with 10,000 hosts: last hit 6.19 us to 12.4 ns, miss
+  6.49 us to 8.9 ns. The existing async cached hit/miss changed from
+  58/56 ns to 59/57 ns; immediate checks measured 51/50 ns.
+- At 375,000 retained replies, separate processes with sufficient budget
+  measured RSS growth of 116.9 to 80.7 MiB for 38-byte replies and 197.0
+  to 160.8 MiB for 256-byte replies. New-key cost increased about 15%
+  (734 to 841 ns for small replies); small-reply hits fell from 218 to 156 ns.
+- With registration, sealing, verified delivery and lease release, four
+  threads on separate endpoints sharing one registry rose from 350k to
+  1.88M exchanges/s. One thread fell from 685k to 655k. Medians of five
+  rounds, 30,000 cycles per thread, no sockets. Shard collisions affect
+  scaling. These figures do not predict throughput to a single peer.
+
+### Historical sequential latency (2026-05-10)
 
 10 000 samples, after a 256-packet warm-up:
 
@@ -273,7 +356,7 @@ the wire time. **p99 is inside the < 50 µs budget.** The
 p999 / max tail is loopback scheduling jitter on a containerised
 ARM host, not the library.
 
-### Concurrent throughput (16 clients × 5 000 requests)
+### Historical concurrent throughput (16 clients × 5 000 requests)
 
 | Metric         | Value         |
 |----------------|---------------|
@@ -281,9 +364,9 @@ ARM host, not the library.
 | Wall clock     | 381 ms        |
 | **Throughput** | **210 007 req/s** |
 
-**Above the > 200 k req/s budget.** Numbers should be
-substantially better on a real x86 host (the budget's reference
-platform); this dev-container ARM measurement is the floor.
+This historical multi-worker ARM result cannot establish a single-core
+x86 budget. The original driver prebuilt requests and did not measure
+latency during the concurrent phase.
 
 ## `unsafe` audit (Phase 10)
 

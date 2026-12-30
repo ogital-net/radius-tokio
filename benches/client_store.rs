@@ -40,8 +40,7 @@ fn poll_now<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 fn bench_static(c: &mut Criterion) {
-    // Worst-case hit: target is the last inserted entry, so a linear
-    // scan walks the entire table.
+    // Last inserted entry: worst case for tables using the ordered scan.
     let mut g = c.benchmark_group("client_store/static_lookup_hit_last");
     for &n in &[10u32, 100, 1_000, 10_000] {
         let store = build_store(n);
@@ -60,7 +59,7 @@ fn bench_static(c: &mut Criterion) {
     }
     g.finish();
 
-    // Miss path: same scan cost regardless of address, but no clone.
+    // Miss path: no client clone.
     let mut g = c.benchmark_group("client_store/static_lookup_miss");
     for &n in &[10u32, 100, 1_000, 10_000] {
         let store = build_store(n);
@@ -79,9 +78,7 @@ criterion_group!(benches, bench_static, bench_cached);
 criterion_main!(benches);
 
 fn bench_cached(c: &mut Criterion) {
-    // 10k-client inner table — the worst case from the static
-    // benchmark above. The cache should make every steady-state
-    // lookup independent of inner table size.
+    // Steady-state lookups should be independent of inner table size.
     let inner = build_store(10_000);
     let cache = CachedStore::new(
         inner,
@@ -110,6 +107,12 @@ fn bench_cached(c: &mut Criterion) {
             let v = poll_now(cache.lookup_udp(black_box(miss_target)));
             black_box(v.is_some());
         });
+    });
+    g.bench_function("immediate_hit", |bench| {
+        bench.iter(|| cache.lookup_udp_now(black_box(hit_target)));
+    });
+    g.bench_function("immediate_denial", |bench| {
+        bench.iter(|| cache.lookup_udp_now(black_box(miss_target)));
     });
     g.finish();
 }

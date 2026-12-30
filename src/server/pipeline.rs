@@ -201,7 +201,11 @@ pub(crate) enum Dispatched {
         identifier: u8,
     },
     /// Handler returned [`HandlerResult::Drop`]; produce no reply.
-    HandlerDrop { code: Code, identifier: u8 },
+    HandlerDrop {
+        code: Code,
+        identifier: u8,
+    },
+    DedupCapacity,
     /// Built-in Status-Server reply produced by the listener's
     /// configured policy. Already inserted into the dedup cache.
     StatusServerReply {
@@ -211,16 +215,23 @@ pub(crate) enum Dispatched {
     },
     /// Status-Server probe rejected because the resolved client
     /// has [`Client::status_server_enabled`] set to `false`.
-    StatusServerDisabledPerClient { identifier: u8 },
+    StatusServerDisabledPerClient {
+        identifier: u8,
+    },
     /// Status-Server probe dropped because the active
     /// [`StatusServerPolicy`] (or a custom
     /// [`StatusResponder`](super::status::StatusResponder))
     /// declined to produce a reply.
-    StatusServerDisabled { identifier: u8 },
+    StatusServerDisabled {
+        identifier: u8,
+    },
     /// Preserving inbound `Proxy-State` attributes (RFC 2865 §5.33)
     /// failed (either because the request attributes were malformed
     /// or appending them exceeded the 4096-byte packet limit).
-    ProxyStateError { code: Code, identifier: u8 },
+    ProxyStateError {
+        code: Code,
+        identifier: u8,
+    },
 }
 
 impl Dispatched {
@@ -232,6 +243,7 @@ impl Dispatched {
                 Some(sealed.as_bytes())
             }
             Self::HandlerDrop { .. }
+            | Self::DedupCapacity
             | Self::StatusServerDisabledPerClient { .. }
             | Self::StatusServerDisabled { .. }
             | Self::ProxyStateError { .. } => None,
@@ -280,21 +292,22 @@ pub(crate) async fn dispatch_validated<H: Handler>(
         identifier: header.identifier,
         request_authenticator: header.authenticator,
     };
+    let from_cache = |bytes| Dispatched::Replay {
+        bytes,
+        code: header.code,
+        identifier: header.identifier,
+    };
     if let Some(cached) = cache.lookup(&dedup_key) {
-        return Dispatched::Replay {
-            bytes: cached,
-            code: header.code,
-            identifier: header.identifier,
-        };
+        return from_cache(cached);
     }
     let _reservation = cache.lock_request(&dedup_key).await;
     if let Some(cached) = cache.lookup(&dedup_key) {
-        return Dispatched::Replay {
-            bytes: cached,
-            code: header.code,
-            identifier: header.identifier,
-        };
+        return from_cache(cached);
     }
+
+    let Some(permit) = cache.reserve_reply() else {
+        return Dispatched::DedupCapacity;
+    };
 
     // Status-Server short-circuit (RFC 5997). Built-in responder
     // runs inline — no handler dispatch — so a keepalive flood can
@@ -327,7 +340,7 @@ pub(crate) async fn dispatch_validated<H: Handler>(
                     };
                 }
                 let sealed = reply.seal_for(&header.authenticator, client.secret());
-                cache.insert(dedup_key, sealed.as_bytes());
+                permit.store(dedup_key, sealed.as_bytes());
                 return Dispatched::StatusServerReply {
                     sealed,
                     identifier: header.identifier,
@@ -377,7 +390,7 @@ pub(crate) async fn dispatch_validated<H: Handler>(
     }
 
     let sealed = reply.seal_for(&header.authenticator, client.secret());
-    cache.insert(dedup_key, sealed.as_bytes());
+    permit.store(dedup_key, sealed.as_bytes());
     Dispatched::Reply {
         sealed,
         code: header.code,
@@ -706,6 +719,53 @@ mod tests {
         let dispatched =
             dispatch_validated(header, attrs, peer, local, &client, &handler, &cache, None).await;
         assert!(matches!(dispatched, Dispatched::ProxyStateError { .. }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_cache_replays_without_starting_another_write() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Write(AtomicUsize);
+        impl Handler for Write {
+            fn handle(
+                &self,
+                request: Request<'_>,
+            ) -> impl std::future::Future<Output = HandlerResult> + Send {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(HandlerResult::Reply(
+                    request.reply(Code::ACCOUNTING_RESPONSE),
+                ))
+            }
+        }
+
+        let handler = Write(AtomicUsize::new(0));
+        let cache = DedupCache::with_budget(
+            std::time::Duration::from_secs(30),
+            crate::server::dedup::MAX_REPLY_COST,
+        );
+        let client = Arc::new(Client::new(b"secret".as_slice()));
+        let peer = "127.0.0.1:12345".parse().unwrap();
+        let local = "127.0.0.1:1813".parse().unwrap();
+        let dispatch = |identifier| {
+            let header = Header {
+                code: Code::ACCOUNTING_REQUEST,
+                identifier,
+                authenticator: [identifier; 16],
+                length: 20,
+            };
+            dispatch_validated(header, &[], peer, local, &client, &handler, &cache, None)
+        };
+        let first = dispatch(1).await;
+        assert!(matches!(first, Dispatched::Reply { .. }));
+        assert!(matches!(dispatch(2).await, Dispatched::DedupCapacity));
+        let replay = dispatch(1).await;
+        assert!(matches!(replay, Dispatched::Replay { .. }));
+        assert_eq!(first.bytes(), replay.bytes());
+        assert_eq!(handler.0.load(Ordering::SeqCst), 1);
+        tokio::time::advance(std::time::Duration::from_secs(30)).await;
+        cache.sweep_expired().await;
+        assert!(matches!(dispatch(2).await, Dispatched::Reply { .. }));
+        assert_eq!(handler.0.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

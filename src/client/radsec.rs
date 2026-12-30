@@ -11,7 +11,7 @@ use crate::codec::header::Header;
 use crate::exchange::{Lease, Registry};
 use crate::tls::{PeerCertificate, TlsConnection, TlsContext};
 use crate::transport::tls::{tls_to_io, AsyncTls, FrameReader};
-use crate::{authenticator, message_authenticator, Code, Reply};
+use crate::{authenticator, message_authenticator, Code, PacketBuffer, Reply};
 
 use super::{ClientConfig, ClientError, Request, Response};
 
@@ -19,7 +19,7 @@ const SECRET: &[u8] = b"radsec";
 
 enum Command {
     Send {
-        packet: Vec<u8>,
+        packet: PacketBuffer,
         lease: Arc<Lease>,
         deadline: Instant,
     },
@@ -85,7 +85,7 @@ impl RadsecClient {
             .ok_or_else(|| io::Error::other("server certificate missing"))?;
         let registry = Arc::new(Registry::new(
             config.idle_cursor_ttl,
-            config.max_tracked_peers,
+            config.max_tracked_peers.min(1),
         ));
         let (commands, receiver) = mpsc::channel(config.max_in_flight_per_target.clamp(1, 256));
         let driver_registry = Arc::clone(&registry);
@@ -134,7 +134,7 @@ impl RadsecClient {
             |identifier| request.seal(identifier, SECRET),
         )?;
         let command = Command::Send {
-            packet: pending.packet.as_bytes().to_vec(),
+            packet: pending.packet,
             lease: Arc::clone(&pending.lease),
             deadline,
         };
@@ -203,7 +203,7 @@ async fn run_connection(
             command = commands.recv() => match command {
                 Some(Command::Send { packet, lease, deadline }) => {
                     if lease.is_active() && Instant::now() < deadline {
-                        timeout_at(deadline, connection.write_all(&packet)).await
+                        timeout_at(deadline, connection.write_all(packet.as_bytes())).await
                             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "RadSec write deadline elapsed"))??;
                     }
                 }

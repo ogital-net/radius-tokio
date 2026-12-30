@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ServerBuilder::dedup_cache_bytes`, `max_pending_udp_lookups`, and
+	`max_in_flight_radsec_per_connection` for bounding server work and reply storage.
+- Optional `ClientStore::lookup_udp_now` for immediate UDP admission or denial.
 - Public MS-CHAPv2 field extraction for backend verification, including the
 	MS-CHAP identifier needed for success replies (with the `server` feature).
 - MPPE key decryption with retained request authenticators for verified client
@@ -22,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reply caches now default to 64 MiB of accounting budget per listener.
+	When full, new work is dropped before handler dispatch, preserving replay
+	of live replies. Expired entries are reclaimed even on idle listeners.
+- UDP lookups can run concurrently (32 pending per listener by default).
+	Warm cached clients bypass slow lookups. Large exact-host tables are indexed.
+- RadSec servers can complete replies out of order (8 in flight per connection
+	by default). Set the per-connection limit to 1 for sequential processing.
+- Outgoing exchanges use sharded endpoint state with one shared tracked-peer
+	limit. Queued RadSec requests no longer copy the sealed packet.
 - CoA originator now uses the same UDP exchange engine as the client;
 	existing server imports and configuration remain supported.
 - EAP TLS methods enable `tls` rather than RadSec socket support.

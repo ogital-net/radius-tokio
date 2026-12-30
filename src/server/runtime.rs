@@ -19,14 +19,16 @@ use tokio::task::JoinSet;
 #[cfg(feature = "radsec")]
 use tokio::net::TcpListener;
 
-use super::dedup::DedupCache;
+use super::dedup::{DedupCache, DEFAULT_DEDUP_BYTES, MAX_REPLY_COST};
 use super::handler::Handler;
 #[cfg(feature = "radsec")]
-use super::radsec::{serve_radsec, ConnectionRegistry};
+use super::radsec::{serve_radsec, ConnectionRegistry, DEFAULT_MAX_IN_FLIGHT_RADSEC};
 use super::role::ListenerRole;
 use super::status::StatusServerPolicy;
 use super::store::ClientStore;
-use super::udp::{serve_udp, DEFAULT_DEDUP_TTL, DEFAULT_MAX_IN_FLIGHT};
+use super::udp::{
+    serve_udp, DEFAULT_DEDUP_TTL, DEFAULT_MAX_IN_FLIGHT, DEFAULT_MAX_PENDING_LOOKUPS,
+};
 
 #[cfg(feature = "radsec")]
 use crate::tls::TlsContext;
@@ -218,7 +220,11 @@ pub struct Server<S, H> {
     #[cfg(feature = "radsec")]
     connections: Arc<ConnectionRegistry>,
     dedup_ttl: Duration,
+    dedup_cache_bytes: usize,
     max_in_flight_udp: usize,
+    max_pending_udp_lookups: usize,
+    #[cfg(feature = "radsec")]
+    max_in_flight_radsec_per_connection: usize,
     status_policy: Arc<StatusServerPolicy>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
@@ -291,9 +297,14 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
         }
 
         let mut tasks = JoinSet::new();
+        let mut caches = Vec::new();
         for (addr, role) in &self.udp_binds {
             let socket = bind_udp(*addr)?;
-            let cache = Arc::new(DedupCache::new(self.dedup_ttl));
+            let cache = Arc::new(DedupCache::with_budget(
+                self.dedup_ttl,
+                self.dedup_cache_bytes,
+            ));
+            caches.push(Arc::clone(&cache));
             debug!(event = "udp_bind", %addr, role = ?role);
             tasks.spawn(serve_udp(
                 socket,
@@ -303,6 +314,7 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
                 *role,
                 Arc::clone(&self.status_policy),
                 self.max_in_flight_udp,
+                self.max_pending_udp_lookups,
                 self.shutdown_rx.clone(),
             ));
         }
@@ -310,7 +322,11 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
         #[cfg(feature = "radsec")]
         for (addr, ctx, role) in &self.radsec_binds {
             let listener = TcpListener::bind(addr).await?;
-            let cache = Arc::new(DedupCache::new(self.dedup_ttl));
+            let cache = Arc::new(DedupCache::with_budget(
+                self.dedup_ttl,
+                self.dedup_cache_bytes,
+            ));
+            caches.push(Arc::clone(&cache));
             debug!(event = "radsec_bind", %addr, role = ?role);
             tasks.spawn(serve_radsec(
                 listener,
@@ -321,6 +337,7 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
                 Arc::clone(&self.connections),
                 *role,
                 Arc::clone(&self.status_policy),
+                self.max_in_flight_radsec_per_connection,
                 self.shutdown_rx.clone(),
             ));
         }
@@ -331,7 +348,18 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
 
         // Drive the join set; first error wins.
         let mut first_err: Option<io::Error> = None;
-        while let Some(joined) = tasks.join_next().await {
+        let mut cleanup = tokio::time::interval(Duration::from_secs(1));
+        cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while !tasks.is_empty() {
+            let joined = tokio::select! {
+                Some(joined) = tasks.join_next() => joined,
+                _ = cleanup.tick() => {
+                    for cache in &caches {
+                        cache.sweep_expired().await;
+                    }
+                    continue;
+                }
+            };
             match joined {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
@@ -369,7 +397,11 @@ pub struct ServerBuilder<S, H> {
     #[cfg(feature = "radsec")]
     radsec_binds: Vec<(SocketAddr, TlsContext, ListenerRole)>,
     dedup_ttl: Duration,
+    dedup_cache_bytes: usize,
     max_in_flight_udp: usize,
+    max_pending_udp_lookups: usize,
+    #[cfg(feature = "radsec")]
+    max_in_flight_radsec_per_connection: usize,
     status_policy: StatusServerPolicy,
 }
 
@@ -382,7 +414,11 @@ impl<S, H> Default for ServerBuilder<S, H> {
             #[cfg(feature = "radsec")]
             radsec_binds: Vec::new(),
             dedup_ttl: DEFAULT_DEDUP_TTL,
+            dedup_cache_bytes: DEFAULT_DEDUP_BYTES,
             max_in_flight_udp: DEFAULT_MAX_IN_FLIGHT,
+            max_pending_udp_lookups: DEFAULT_MAX_PENDING_LOOKUPS,
+            #[cfg(feature = "radsec")]
+            max_in_flight_radsec_per_connection: DEFAULT_MAX_IN_FLIGHT_RADSEC,
             status_policy: StatusServerPolicy::default(),
         }
     }
@@ -495,12 +531,44 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
-    /// Cap the number of concurrently spawned UDP packet tasks per
-    /// listener. Excess admitted datagrams are dropped before
-    /// copying or spawning. Default is `1024`.
+    /// Budget per listener for cached replies and reservations (default 64 MiB).
+    /// Each new request reserves 4096 bytes plus a 320-byte metadata allowance
+    /// before dispatch. Only the sealed length plus the allowance is retained.
+    /// This is an accounting budget, not an allocator or process RSS limit.
+    /// When full, new requests are dropped; existing replies can still replay.
+    #[must_use]
+    pub fn dedup_cache_bytes(mut self, bytes: usize) -> Self {
+        self.dedup_cache_bytes = bytes;
+        self
+    }
+
+    /// Limit unresolved UDP datagrams per listener (default `32`). Size
+    /// this for the backend pool, allowing for other listeners and handlers.
+    /// Lookups include single-flight waiters. Excess misses are dropped;
+    /// immediate answers from [`ClientStore::lookup_udp_now`] bypass the cap.
+    /// Pending lookups are cancelled on shutdown. Set query deadlines in
+    /// the store or database driver.
+    #[must_use]
+    pub fn max_pending_udp_lookups(mut self, limit: usize) -> Self {
+        self.max_pending_udp_lookups = limit;
+        self
+    }
+
+    /// Cap admitted UDP packet tasks per listener (default `1024`).
+    /// Excess admitted datagrams are dropped without spawning a handler.
     #[must_use]
     pub fn max_in_flight_udp(mut self, max_in_flight: usize) -> Self {
         self.max_in_flight_udp = max_in_flight;
+        self
+    }
+
+    /// Bound admitted frames per `RadSec` connection, from 1 to 256
+    /// (default `8`). Reads pause when full. Replies may arrive out of
+    /// order; choose `1` for strictly sequential handler execution.
+    #[cfg(feature = "radsec")]
+    #[must_use]
+    pub fn max_in_flight_radsec_per_connection(mut self, limit: usize) -> Self {
+        self.max_in_flight_radsec_per_connection = limit;
         self
     }
 
@@ -509,8 +577,8 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if either the client
-    /// store or the handler was not set, or if `max_in_flight_udp` is
-    /// zero.
+    /// store or the handler was not set, a concurrency limit is invalid, or the
+    /// enabled reply cache cannot accommodate one maximum-sized reply.
     pub fn build(self) -> io::Result<Server<S, H>> {
         let store = self
             .store
@@ -524,6 +592,25 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
                 "max_in_flight_udp must be at least 1",
             ));
         }
+        if self.max_pending_udp_lookups == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "max_pending_udp_lookups must be at least 1",
+            ));
+        }
+        #[cfg(feature = "radsec")]
+        if !(1..=256).contains(&self.max_in_flight_radsec_per_connection) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "max_in_flight_radsec_per_connection must be between 1 and 256",
+            ));
+        }
+        if !self.dedup_ttl.is_zero() && self.dedup_cache_bytes < MAX_REPLY_COST {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "dedup_cache_bytes must allow at least one full reply and its metadata",
+            ));
+        }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Ok(Server {
             store,
@@ -534,7 +621,11 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
             #[cfg(feature = "radsec")]
             connections: Arc::new(ConnectionRegistry::default()),
             dedup_ttl: self.dedup_ttl,
+            dedup_cache_bytes: self.dedup_cache_bytes,
             max_in_flight_udp: self.max_in_flight_udp,
+            max_pending_udp_lookups: self.max_pending_udp_lookups,
+            #[cfg(feature = "radsec")]
+            max_in_flight_radsec_per_connection: self.max_in_flight_radsec_per_connection,
             status_policy: Arc::new(self.status_policy),
             shutdown_tx,
             shutdown_rx,
@@ -599,6 +690,26 @@ mod tests {
             .max_in_flight_udp(0)
             .build();
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn build_validates_lookup_and_cache_limits() {
+        let builder = || {
+            Server::builder()
+                .clients(StaticClients::builder().build())
+                .handler(AcceptAll)
+        };
+        assert!(builder().max_pending_udp_lookups(0).build().is_err());
+        assert!(builder()
+            .dedup_cache_bytes(MAX_REPLY_COST - 1)
+            .build()
+            .is_err());
+        assert!(builder().dedup_cache_bytes(MAX_REPLY_COST).build().is_ok());
+        assert!(builder()
+            .dedup_ttl(Duration::ZERO)
+            .dedup_cache_bytes(0)
+            .build()
+            .is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]

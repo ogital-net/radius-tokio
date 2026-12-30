@@ -3,10 +3,9 @@
 //! Each bound address gets its own `recv_from` task. The task:
 //!
 //! 1. Reads a datagram into a reusable scratch buffer.
-//! 2. Resolves the source to a [`Client`] via the
-//!    [`ClientStore`](super::ClientStore). Unknown sources are dropped
-//!    before any allocation beyond the receive buffer — this is the
-//!    inline admission gate.
+//! 2. Checks the source via [`ClientStore::lookup_udp_now`]. Static
+//!    clients and resolved cache entries are handled inline. A separate
+//!    bounded task set resolves misses without blocking the receive loop.
 //! 3. **Spawns** a Tokio task that owns the datagram bytes and runs
 //!    the rest of the pipeline: header parse, authenticator
 //!    verification (Acct/CoA/Disconnect zeroed-request and
@@ -24,13 +23,9 @@
 //! admission check lets a multi-thread runtime fan that crypto out
 //! across cores.
 //!
-//! The admission lookup itself stays inline so an unknown-source
-//! flood costs zero spawns and zero allocations beyond the receive
-//! buffer — the single most important DoS property of the recv loop.
-//! Operators with expensive [`ClientStore`] backends (DB, network)
-//! are expected to wrap them in
-//! [`CachedStore`](super::CachedStore) so the inline lookup stays
-//! O(1); that is documented on the trait.
+//! [`CachedStore`](super::CachedStore) keeps both positive and negative
+//! hits off the lookup workers. A saturated backend therefore cannot
+//! consume the handler slots needed by already-known clients.
 //!
 //! Note that this design assumes a multi-thread Tokio runtime. On a
 //! `current_thread` runtime, spawned tasks still share the recv
@@ -44,22 +39,19 @@
 //!
 //! # Allocations
 //!
-//! Unknown-client drops cost zero allocations. Every admitted packet
-//! costs one `Vec<u8>` for the datagram copy (so the recv buffer can
-//! be reused for the next packet) plus the spawned task itself.
-//! Subsequent drops (malformed header, bad authenticator, dedup hit)
-//! happen inside that task and add no further allocations beyond the
-//! datagram copy. Outbound bytes are produced into the
-//! [`PacketBuffer`]'s `Vec`, which the dedup cache clones into its
-//! own boxed slice for retransmit storage.
+//! Immediate denials and excess work are dropped before copying. Each
+//! pending lookup owns one datagram, moved into the packet task on
+//! admission. Immediate hits only copy when a packet slot is available.
 
+use std::borrow::Cow;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::codec::header::MAX_PACKET_LEN;
@@ -82,6 +74,7 @@ pub(crate) const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(30);
 /// Prevents slow handlers or spoofed-source bursts from accumulating
 /// unbounded Tokio tasks and datagram buffers in memory.
 pub(crate) const DEFAULT_MAX_IN_FLIGHT: usize = 1024;
+pub(crate) const DEFAULT_MAX_PENDING_LOOKUPS: usize = 32;
 
 /// Resolves once `shutdown` becomes `true` (or its sender drops).
 async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
@@ -106,6 +99,7 @@ pub(crate) async fn serve_udp<S, H>(
     role: ListenerRole,
     status_policy: Arc<StatusServerPolicy>,
     max_in_flight: usize,
+    max_pending_lookups: usize,
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()>
 where
@@ -113,7 +107,6 @@ where
     H: Handler,
 {
     let socket = Arc::new(socket);
-    let permits = Arc::new(Semaphore::new(max_in_flight.max(1)));
     // Captured once: the bound address never changes after
     // `bind()`, so exposing it through `Request::dst()` is just a
     // copy. For wildcard binds this is `0.0.0.0:port` /
@@ -121,13 +114,19 @@ where
     let local_addr = socket.local_addr()?;
     let mut buf = vec![0u8; MAX_PACKET_LEN];
     let mut packets = JoinSet::new();
+    let mut lookups = JoinSet::new();
     let result = loop {
-        tokio::select! {
+        let (src, client, datagram) = tokio::select! {
             biased;
-            () = wait_for_shutdown(&mut shutdown) => {
-                break Ok(());
+            () = wait_for_shutdown(&mut shutdown) => break Ok(()),
+            _ = packets.join_next(), if !packets.is_empty() => continue,
+            Some(result) = lookups.join_next(), if !lookups.is_empty() => {
+                let Ok((src, client, datagram)) = result else {
+                    count!(metrics::PACKETS_DROPPED, "reason" => "lookup_failed");
+                    continue;
+                };
+                (src, client, Cow::Owned(datagram))
             }
-            _ = packets.join_next(), if !packets.is_empty() => {}
             res = socket.recv_from(&mut buf) => {
                 // Tokio's I/O driver retries `WouldBlock`/`EINTR`
                 // internally, so any error surfaced here is terminal
@@ -137,59 +136,51 @@ where
                     Err(error) => break Err(error),
                 };
 
-                // Inline admission gate: identify the peer before any
-                // allocation beyond the receive buffer. Unknown sources
-                // are dropped here; flood traffic never reaches the
-                // scheduler. Select on shutdown so a stalled store lookup
-                // never blocks graceful server teardown.
-                let client = tokio::select! {
-                    biased;
-                    () = wait_for_shutdown(&mut shutdown) => break Ok(()),
-                    client = store.lookup_udp(src) => client,
-                };
-                let Some(client) = client else {
-                    debug!(event = "drop", reason = "unknown_client", %src, len);
-                    count!(metrics::PACKETS_DROPPED, "reason" => "unknown_client");
+                let Poll::Ready(client) = store.lookup_udp_now(src) else {
+                    if lookups.len() >= max_pending_lookups {
+                        debug!(event = "drop", reason = "lookup_capacity", %src, len);
+                        count!(metrics::PACKETS_DROPPED, "reason" => "lookup_capacity");
+                        continue;
+                    }
+                    let store = Arc::clone(&store);
+                    let datagram = buf[..len].to_vec();
+                    lookups.spawn(async move { (src, store.lookup_udp(src).await, datagram) });
                     continue;
                 };
-
-                // Bound concurrent per-packet tasks so slow handlers or
-                // spoofed known-IP bursts shed load instead of growing
-                // memory without bound.
-                let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-                    debug!(event = "drop", reason = "overloaded", %src, len);
-                    count!(metrics::PACKETS_DROPPED, "reason" => "overloaded");
-                    continue;
-                };
-
-                // Copy the datagram out of the shared scratch buffer
-                // so the next recv_from can overwrite it, then spawn
-                // the parse / verify / dispatch / seal / send pipeline
-                // so MD5 / HMAC-MD5 (the dominant cost) can scale
-                // across runtime workers on a multi-thread runtime.
-                let datagram = buf[..len].to_vec();
-                let socket = Arc::clone(&socket);
-                let handler = Arc::clone(&handler);
-                let cache = Arc::clone(&cache);
-                let status_policy = Arc::clone(&status_policy);
-                packets.spawn(async move {
-                    let _permit = permit;
-                    process_packet(
-                        &socket,
-                        datagram,
-                        src,
-                        local_addr,
-                        client,
-                        &handler,
-                        &cache,
-                        role,
-                        &status_policy,
-                    )
-                    .await;
-                });
+                (src, client, Cow::Borrowed(&buf[..len]))
             }
+        };
+        let Some(client) = client else {
+            debug!(event = "drop", reason = "unknown_client", %src, len = datagram.len());
+            count!(metrics::PACKETS_DROPPED, "reason" => "unknown_client");
+            continue;
+        };
+        if packets.len() >= max_in_flight {
+            debug!(event = "drop", reason = "overloaded", %src, len = datagram.len());
+            count!(metrics::PACKETS_DROPPED, "reason" => "overloaded");
+            continue;
         }
+        let datagram = datagram.into_owned();
+        let socket = Arc::clone(&socket);
+        let handler = Arc::clone(&handler);
+        let cache = Arc::clone(&cache);
+        let status_policy = Arc::clone(&status_policy);
+        packets.spawn(async move {
+            process_packet(
+                &socket,
+                datagram,
+                src,
+                local_addr,
+                client,
+                &handler,
+                &cache,
+                role,
+                &status_policy,
+            )
+            .await;
+        });
     };
+    lookups.shutdown().await;
     while packets.join_next().await.is_some() {}
     result
 }
@@ -342,6 +333,10 @@ async fn process_packet<H>(
     .await;
 
     match outcome {
+        Dispatched::DedupCapacity => {
+            debug!(event = "drop", reason = "dedup_capacity", %src);
+            count!(metrics::PACKETS_DROPPED, "reason" => "dedup_capacity");
+        }
         Dispatched::Replay {
             bytes,
             code: _code,
@@ -491,6 +486,7 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::sync::Mutex;
     use tokio::net::UdpSocket as TokioUdp;
+    use tokio::sync::Semaphore;
 
     /// Test-only wrapper that picks `ListenerRole::Auth` and the
     /// default Status-Server policy. Keeps the existing test bodies
@@ -515,6 +511,7 @@ mod tests {
             ListenerRole::Auth,
             Arc::new(StatusServerPolicy::Enabled),
             DEFAULT_MAX_IN_FLIGHT,
+            DEFAULT_MAX_PENDING_LOOKUPS,
             rx,
         )
         .await
@@ -1175,6 +1172,7 @@ mod tests {
             ListenerRole::Auth,
             Arc::new(StatusServerPolicy::Enabled),
             1, // allow only 1 in-flight packet at a time
+            DEFAULT_MAX_PENDING_LOOKUPS,
             rx,
         ));
 
@@ -1217,6 +1215,85 @@ mod tests {
 
         tx.send(true).unwrap();
         server.await.unwrap().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn saturated_lookups_still_serve_cached_clients() {
+        use crate::server::CachedStore;
+        use tokio::time::timeout;
+
+        struct Database {
+            entered: Arc<Semaphore>,
+            release: Arc<Semaphore>,
+        }
+
+        impl ClientStore for Database {
+            async fn lookup_udp(&self, src: SocketAddr) -> Option<Arc<Client>> {
+                if src.ip() != Ipv4Addr::LOCALHOST {
+                    self.entered.add_permits(1);
+                    self.release.acquire().await.unwrap().forget();
+                }
+                Some(Arc::new(Client::new(b"secret".as_slice())))
+            }
+        }
+
+        let entered = Arc::new(Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
+        let store = Arc::new(CachedStore::with_defaults(Database {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }));
+        let (warm, warm_addr) = bind_loopback().await;
+        store.lookup_udp(warm_addr).await.unwrap();
+        let cold = TokioUdp::bind("127.0.0.2:0").await.unwrap();
+        let other = TokioUdp::bind("127.0.0.3:0").await.unwrap();
+        let (socket, addr) = bind_loopback().await;
+        let (shutdown, rx) = watch::channel(false);
+        let server = tokio::spawn(serve_udp(
+            socket,
+            store,
+            Arc::new(AcceptCounter {
+                calls: Mutex::new(0),
+            }),
+            Arc::new(DedupCache::new(DEFAULT_DEDUP_TTL)),
+            ListenerRole::Auth,
+            Arc::new(StatusServerPolicy::Enabled),
+            1,
+            1,
+            rx,
+        ));
+        let (_, request) = build_access_request(9, b"secret");
+        let mut reply = [0; MAX_PACKET_LEN];
+        let deadline = Duration::from_secs(1);
+        cold.send_to(&request, addr).await.unwrap();
+        timeout(deadline, entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        other.send_to(&request, addr).await.unwrap();
+        warm.send_to(&request, addr).await.unwrap();
+        timeout(deadline, warm.recv_from(&mut reply))
+            .await
+            .expect("warm lookup blocked")
+            .unwrap();
+        assert_eq!(reply[0], Code::ACCESS_ACCEPT.0);
+        assert_eq!(entered.available_permits(), 0);
+
+        release.add_permits(1);
+        timeout(deadline, cold.recv_from(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        other.send_to(&request, addr).await.unwrap();
+        timeout(deadline, entered.acquire())
+            .await
+            .unwrap()
+            .unwrap()
+            .forget();
+        shutdown.send(true).unwrap();
+        timeout(deadline, server).await.unwrap().unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]

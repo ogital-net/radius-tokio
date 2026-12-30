@@ -1,64 +1,42 @@
-//! End-to-end UDP throughput + latency measurement against a running
-//! [`Server`] with a no-op handler.
-//!
-//! This is the bench that backs the crate's "Performance budget"
-//! verification: everything in
-//! `benches/{codec_decode,codec_encode,roundtrip}.rs` measures the
-//! synchronous codec/crypto floor; this binary folds in the actual
-//! UDP socket loop, the dedup cache, the spawn boundary, and the
-//! per-packet allocations on the dispatch path.
-//!
-//! Two measurements are reported:
-//!
-//! 1. **Sequential roundtrip latency.** A single test client fires
-//!    one Access-Request at a time and waits for the reply before
-//!    sending the next. Reports min / p50 / p90 / p99 / p999 / max
-//!    over `LATENCY_SAMPLES` iterations. Approximates the per-packet
-//!    added latency a real NAS observes.
-//!
-//! 2. **Concurrent throughput.** `THROUGHPUT_CLIENTS` test sockets
-//!    each fire `THROUGHPUT_PER_CLIENT` requests back-to-back; total
-//!    wall-clock time across all clients yields a sustained req/s
-//!    figure. The clients use distinct identifiers to avoid the
-//!    dedup cache.
-//!
-//! Run with:
-//!
-//! ```text
-//! cargo run --release --bench server_udp -- --nocapture
-//! ```
-//!
-//! (The `--nocapture` is needed because this is a `harness = false`
-//! bench — it prints its results to stdout instead of going through
-//! libtest.)
+//! Closed-loop UDP measurements. Run `cargo bench --locked --bench server_udp`.
+//! Set `RADIUS_BENCH_SECONDS` for a timed run across cache expirations.
+//! `RADIUS_BENCH_SQLITE=true` enables cached SQL admission and a write per handler.
+//! Both the driver and server contribute to CPU time and process RSS.
 
 #![allow(
     missing_docs,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::cast_possible_wrap,
-    clippy::needless_range_loop
+    clippy::cast_sign_loss
 )]
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use radius_tokio::server::{
-    Client, Handler, HandlerResult, IpCidr, Request, Server, StaticClients,
+    CacheConfig, CachedStore, Client, ClientStore, Handler, HandlerResult, IpCidr, Request, Server,
+    StaticClients,
 };
 use radius_tokio::{authenticator, message_authenticator, Code};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokio::net::UdpSocket;
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 
-/// How many sequential roundtrips to time.
-const LATENCY_SAMPLES: usize = 10_000;
-/// Concurrent test clients during the throughput phase.
-const THROUGHPUT_CLIENTS: usize = 16;
-/// Requests each throughput client sends back-to-back.
-const THROUGHPUT_PER_CLIENT: usize = 5_000;
-
+const ATTEMPT_TIMEOUT: Duration = Duration::from_millis(100);
 const SECRET: &[u8] = b"benchmark-shared-secret";
+
+fn setting<Value: FromStr>(key: &str, default: Value) -> Value {
+    std::env::var(format!("RADIUS_BENCH_{key}")).map_or(default, |value| {
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("invalid RADIUS_BENCH_{key}"))
+    })
+}
 
 /// Trivial handler: always reply Access-Accept with no extra
 /// attributes. Establishes the absolute lower bound on consumer
@@ -74,13 +52,85 @@ impl Handler for NoopHandler {
     }
 }
 
-/// Build an Access-Request datagram with a stable Message-Authenticator.
-///
-/// We hand-pack the wire bytes rather than going through
-/// `PacketBuffer::seal_*` because Access-Request's Authenticator is
-/// the random Request Authenticator the NAS chose, not a value
-/// derived from the packet body.
-fn build_access_request(identifier: u8, request_authenticator: &[u8; 16]) -> Vec<u8> {
+fn source_ip(index: usize) -> Ipv4Addr {
+    if cfg!(target_os = "linux") {
+        Ipv4Addr::new(127, 0, 0, (index % 254 + 1) as u8)
+    } else {
+        Ipv4Addr::LOCALHOST
+    }
+}
+
+#[derive(Clone)]
+struct Database {
+    connection: Arc<Mutex<Connection>>,
+    lookups: Arc<AtomicU64>,
+    delay: Duration,
+}
+
+impl Database {
+    fn new(clients: usize, delay: Duration) -> Self {
+        let connection = Connection::open_in_memory().unwrap();
+        connection.execute("CREATE TABLE nas(ip TEXT PRIMARY KEY, secret BLOB NOT NULL, accepted INTEGER DEFAULT 0)", []).unwrap();
+        for index in 0..clients.min(254) {
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO nas(ip, secret) VALUES (?1, ?2)",
+                    params![source_ip(index).to_string(), SECRET],
+                )
+                .unwrap();
+        }
+        Self {
+            connection: Arc::new(Mutex::new(connection)),
+            lookups: Arc::default(),
+            delay,
+        }
+    }
+
+    async fn query<Output: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Connection) -> rusqlite::Result<Output> + Send + 'static,
+    ) -> Output {
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
+        let connection = Arc::clone(&self.connection).lock_owned().await;
+        tokio::task::spawn_blocking(move || operation(&connection))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+impl ClientStore for Database {
+    async fn lookup_udp(&self, src: SocketAddr) -> Option<Arc<Client>> {
+        let ip = src.ip().to_string();
+        let secret = self
+            .query(move |db| {
+                db.prepare_cached("SELECT secret FROM nas WHERE ip = ?1")?
+                    .query_row([ip], |row| row.get::<_, Vec<u8>>(0))
+                    .optional()
+            })
+            .await;
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        secret.map(|value| Arc::new(Client::new(value.as_slice())))
+    }
+}
+
+impl Handler for Database {
+    async fn handle(&self, request: Request<'_>) -> HandlerResult {
+        let ip = request.src().ip().to_string();
+        let changed = self
+            .query(move |db| {
+                db.prepare_cached("UPDATE nas SET accepted = accepted + 1 WHERE ip = ?1")?
+                    .execute([ip])
+            })
+            .await;
+        assert_eq!(changed, 1);
+        HandlerResult::Reply(request.reply(Code::ACCESS_ACCEPT))
+    }
+}
+
+fn request_template() -> Vec<u8> {
     fn tlv(typ: u8, val: &[u8]) -> Vec<u8> {
         let mut v = Vec::with_capacity(2 + val.len());
         v.push(typ);
@@ -97,215 +147,199 @@ fn build_access_request(identifier: u8, request_authenticator: &[u8; 16]) -> Vec
     let total = 20 + attrs.len() + 2 + message_authenticator::VALUE_LEN;
     let mut pkt = Vec::with_capacity(total);
     pkt.push(Code::ACCESS_REQUEST.0);
-    pkt.push(identifier);
+    pkt.push(0);
     pkt.extend_from_slice(&u16::try_from(total).unwrap().to_be_bytes());
-    pkt.extend_from_slice(request_authenticator);
+    pkt.extend_from_slice(&[0; 16]);
     pkt.extend_from_slice(&attrs);
     pkt.push(message_authenticator::TYPE);
     pkt.push(message_authenticator::TLV_LEN);
-    let value_off = pkt.len();
     pkt.extend_from_slice(&[0u8; message_authenticator::VALUE_LEN]);
-    let tag = message_authenticator::compute(&pkt, request_authenticator, SECRET);
-    pkt[value_off..value_off + message_authenticator::VALUE_LEN].copy_from_slice(&tag);
     pkt
 }
 
-async fn spin_up_server() -> SocketAddr {
-    // Pick a free port up front.
+struct Results {
+    completed: u64,
+    retries: u64,
+    timeouts: u64,
+    latency: Vec<u64>,
+}
+
+impl Results {
+    fn new() -> Self {
+        Self {
+            completed: 0,
+            retries: 0,
+            timeouts: 0,
+            latency: vec![0; 11_001],
+        }
+    }
+
+    fn record(&mut self, elapsed: Duration) {
+        let micros = elapsed.as_nanos().div_ceil(1_000);
+        let bucket = if micros <= 10_000 {
+            micros
+        } else {
+            10_000 + (micros - 10_000).div_ceil(1_000)
+        };
+        self.latency[bucket.min(11_000) as usize] += 1;
+        self.completed += 1;
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.completed += other.completed;
+        self.retries += other.retries;
+        self.timeouts += other.timeouts;
+        for (total, count) in self.latency.iter_mut().zip(other.latency) {
+            *total += count;
+        }
+    }
+
+    fn quantile(&self, per_mille: u64) -> Duration {
+        let mut target = (self.completed * per_mille).div_ceil(1_000);
+        let index = self
+            .latency
+            .iter()
+            .position(|count| {
+                target = target.saturating_sub(*count);
+                target == 0
+            })
+            .unwrap() as u64;
+        Duration::from_micros(index.min(10_000) + index.saturating_sub(10_000) * 1_000)
+    }
+}
+
+async fn drive(nas: UdpSocket, index: u64, limit: usize, deadline: Instant) -> Results {
+    let mut stats = Results::new();
+    let mut reply = vec![0; 4096];
+    let mut packet = request_template();
+    let mut auth = [0; 16];
+    auth[..8].copy_from_slice(&index.to_be_bytes());
+    let offset = packet.len() - message_authenticator::VALUE_LEN;
+    'requests: for sequence in 0..limit {
+        if Instant::now() >= deadline {
+            break;
+        }
+        auth[8..].copy_from_slice(&(sequence as u64).to_be_bytes());
+        packet[1] = sequence as u8;
+        packet[4..20].copy_from_slice(&auth);
+        packet[offset..].fill(0);
+        let tag = message_authenticator::compute(&packet, &auth, SECRET);
+        packet[offset..].copy_from_slice(&tag);
+        let start = Instant::now();
+        for attempt in 0..=1 {
+            stats.retries += attempt;
+            let exchange = async {
+                nas.send(&packet).await.unwrap();
+                loop {
+                    let length = nas.recv(&mut reply).await.unwrap();
+                    let elapsed = start.elapsed();
+                    if length >= 20
+                        && reply[0] == Code::ACCESS_ACCEPT.0
+                        && reply[1] == packet[1]
+                        && authenticator::verify_response(&reply[..length], &auth, SECRET)
+                    {
+                        return elapsed;
+                    }
+                }
+            };
+            if let Ok(elapsed) = timeout(ATTEMPT_TIMEOUT, exchange).await {
+                stats.record(elapsed);
+                continue 'requests;
+            }
+        }
+        stats.timeouts += 1;
+    }
+    stats
+}
+
+fn memory(label: &str) {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status
+            .lines()
+            .filter(|line| line.starts_with("VmRSS:") || line.starts_with("VmHWM:"))
+        {
+            println!("  {label} {line}");
+        }
+    }
+}
+
+async fn phase(addr: SocketAddr, name: &str, clients: usize, limit: usize, window: Duration) {
+    let mut sockets = Vec::with_capacity(clients);
+    for index in 0..clients {
+        let nas = UdpSocket::bind((source_ip(index), 0)).await.unwrap();
+        nas.connect(addr).await.unwrap();
+        sockets.push(nas);
+    }
+    let mut tasks = JoinSet::new();
+    let mut stats = Results::new();
+    let start = Instant::now();
+    for (index, nas) in sockets.into_iter().enumerate() {
+        let key = (limit as u64).rotate_left(32) ^ index as u64;
+        tasks.spawn(drive(nas, key, limit, start + window));
+    }
+    while let Some(result) = tasks.join_next().await {
+        stats.merge(result.unwrap());
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    let completed = stats.completed;
+    println!("{name}: clients={clients} elapsed={elapsed:.3}s completed={completed} retries={} timeouts={} goodput={:.0}/s",
+        stats.retries, stats.timeouts, completed as f64 / elapsed);
+    if completed > 0 {
+        println!(
+            "  RTT p50={:?} p99={:?} p99.9={:?}",
+            stats.quantile(500),
+            stats.quantile(990),
+            stats.quantile(999)
+        );
+    }
+    memory(name);
+}
+
+async fn measure(store: impl ClientStore, handler: impl Handler, clients: usize, window: Duration) {
+    let ttl = Duration::from_millis(setting("TTL_MS", 30_000));
+    let bytes = setting("CACHE_BYTES", 64 * 1024 * 1024);
+    let lookups = setting("LOOKUPS", 32);
+    let handlers = setting("IN_FLIGHT", 1024);
+    println!("TTL={ttl:?} cache_bytes={bytes} pending_lookups={lookups} admitted={handlers}");
     let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let bind_addr = probe.local_addr().unwrap();
     drop(probe);
 
-    let client = Arc::new(Client::new(SECRET));
-    let store = StaticClients::builder()
-        .add(IpCidr::host(Ipv4Addr::LOCALHOST.into()), client)
-        .build();
-
     let server = Server::builder()
         .clients(store)
-        .handler(NoopHandler)
+        .handler(handler)
         .listen_udp(bind_addr)
+        .dedup_cache_bytes(bytes)
+        .dedup_ttl(ttl)
+        .max_pending_udp_lookups(lookups)
+        .max_in_flight_udp(handlers)
         .build()
         .expect("server builds");
-    tokio::spawn(server.run());
-
-    // Give the listener a moment to actually bind before the bench
-    // starts firing traffic at it.
+    let shutdown = server.shutdown_handle();
+    let task = tokio::spawn(server.run());
     tokio::time::sleep(Duration::from_millis(50)).await;
-    bind_addr
-}
-
-async fn measure_latency(bind_addr: SocketAddr) -> Vec<Duration> {
-    let nas = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let mut samples = Vec::with_capacity(LATENCY_SAMPLES);
-    let mut recv_buf = vec![0u8; 4096];
-
-    // Stable request-auth per identifier so each iteration's dedup
-    // key is unique (we cycle the identifier through 256 values).
-    let mut req_auths = [[0u8; 16]; 256];
-    for (i, ra) in req_auths.iter_mut().enumerate() {
-        ra[0] = i as u8;
-        ra[15] = 0xa5;
-    }
-
-    // Warm-up to amortise first-time JIT/page-fault costs.
-    for i in 0..256 {
-        let pkt = build_access_request(i as u8, &req_auths[i]);
-        nas.send_to(&pkt, bind_addr).await.unwrap();
-        nas.recv_from(&mut recv_buf).await.unwrap();
-    }
-
-    for n in 0..LATENCY_SAMPLES {
-        // Bump a counter into the request-auth so every iteration is
-        // a unique dedup key (otherwise the first 256 iterations
-        // would all hit the cache after wrap).
-        let id = (n & 0xff) as u8;
-        let mut ra = req_auths[id as usize];
-        ra[1..9].copy_from_slice(&(n as u64).to_be_bytes());
-        let pkt = build_access_request(id, &ra);
-
-        let t0 = Instant::now();
-        nas.send_to(&pkt, bind_addr).await.unwrap();
-        let (len, _) = nas.recv_from(&mut recv_buf).await.unwrap();
-        let dt = t0.elapsed();
-        debug_assert_eq!(recv_buf[0], Code::ACCESS_ACCEPT.0);
-        debug_assert_eq!(recv_buf[1], id);
-        debug_assert!(authenticator::verify_response(
-            &recv_buf[..len],
-            &ra,
-            SECRET,
-        ));
-        samples.push(dt);
-    }
-    samples
-}
-
-fn percentile(sorted: &[Duration], q: f64) -> Duration {
-    if sorted.is_empty() {
-        return Duration::ZERO;
-    }
-    let idx = ((sorted.len() as f64 - 1.0) * q).round() as usize;
-    sorted[idx]
-}
-
-fn report_latency(mut samples: Vec<Duration>) {
-    samples.sort_unstable();
-    let n = samples.len();
-    let total: Duration = samples.iter().sum();
-    let mean = total / n as u32;
-    println!("\nSequential roundtrip latency over {n} samples:");
-    println!("  min   = {:?}", samples[0]);
-    println!("  p50   = {:?}", percentile(&samples, 0.50));
-    println!("  mean  = {mean:?}");
-    println!("  p90   = {:?}", percentile(&samples, 0.90));
-    println!("  p99   = {:?}", percentile(&samples, 0.99));
-    println!("  p999  = {:?}", percentile(&samples, 0.999));
-    println!("  max   = {:?}", samples[n - 1]);
-
-    // Performance budget: <50 µs added latency (excluding
-    // handler). The budget is written against the reference platform
-    // (Linux on a modern x86 core); on other OSes / arches the
-    // loopback UDP path itself can dominate, so we just print the
-    // numbers without a verdict to avoid spurious FAILs.
-    let p99 = percentile(&samples, 0.99);
-    let budget = Duration::from_micros(50);
-    if is_reference_platform() {
-        let verdict = if p99 <= budget { "PASS" } else { "FAIL" };
-        println!("  p99 budget = {budget:?}: {verdict}");
+    memory("start");
+    if window.is_zero() {
+        let cutoff = Duration::from_secs(15);
+        phase(bind_addr, "warmup", 1, 256, cutoff).await;
+        phase(bind_addr, "sequential", 1, 10_000, cutoff).await;
+        phase(bind_addr, "concurrent", clients, 5_000, cutoff).await;
     } else {
-        println!(
-            "  p99 budget = {budget:?}: SKIP (not reference platform: {})",
-            platform_label(),
-        );
+        phase(bind_addr, "timed", clients, usize::MAX, window).await;
     }
-}
-
-async fn measure_throughput(bind_addr: SocketAddr) -> (usize, Duration) {
-    let total = THROUGHPUT_CLIENTS * THROUGHPUT_PER_CLIENT;
-    let started = Arc::new(tokio::sync::Barrier::new(THROUGHPUT_CLIENTS + 1));
-    let mut tasks = Vec::with_capacity(THROUGHPUT_CLIENTS);
-
-    for client_idx in 0..THROUGHPUT_CLIENTS {
-        let started = Arc::clone(&started);
-        tasks.push(tokio::spawn(async move {
-            let nas = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-            // Pre-build all packets so the timed region is purely
-            // network + server cost.
-            let mut packets = Vec::with_capacity(THROUGHPUT_PER_CLIENT);
-            for n in 0..THROUGHPUT_PER_CLIENT {
-                let id = (n & 0xff) as u8;
-                let mut ra = [0u8; 16];
-                ra[0] = client_idx as u8;
-                ra[1..9].copy_from_slice(&(n as u64).to_be_bytes());
-                ra[15] = 0xa5;
-                packets.push((id, ra, build_access_request(id, &ra)));
-            }
-            let mut recv_buf = vec![0u8; 4096];
-            started.wait().await;
-            for (id, ra, pkt) in &packets {
-                nas.send_to(pkt, bind_addr).await.unwrap();
-                let (len, _) = nas.recv_from(&mut recv_buf).await.unwrap();
-                debug_assert_eq!(recv_buf[1], *id);
-                debug_assert!(authenticator::verify_response(&recv_buf[..len], ra, SECRET,));
-            }
-        }));
-    }
-
-    started.wait().await;
-    let t0 = Instant::now();
-    for t in tasks {
-        t.await.unwrap();
-    }
-    let elapsed = t0.elapsed();
-    (total, elapsed)
-}
-
-fn report_throughput(packets: usize, elapsed: Duration) {
-    let secs = elapsed.as_secs_f64();
-    let rate = packets as f64 / secs;
-    println!("\nConcurrent throughput:");
-    println!("  clients         = {THROUGHPUT_CLIENTS}");
-    println!("  per client      = {THROUGHPUT_PER_CLIENT}");
-    println!("  total packets   = {packets}");
-    println!("  wall clock      = {elapsed:?}");
-    println!("  throughput      = {rate:.0} req/s");
-
-    // Performance budget: >200k req/s on a modern x86 core.
-    // See `report_latency` for why the verdict is gated to the
-    // reference platform.
-    let budget = 200_000.0;
-    if is_reference_platform() {
-        let verdict = if rate >= budget { "PASS" } else { "FAIL" };
-        println!("  req/s budget = {budget:.0}: {verdict}");
-    } else {
-        println!(
-            "  req/s budget = {budget:.0}: SKIP (not reference platform: {})",
-            platform_label(),
-        );
-    }
-}
-
-/// The performance budget is written against "a modern
-/// x86 core" running Linux. Loopback UDP scheduling on macOS / BSD
-/// and on non-x86 hosts has a materially different floor, so we only
-/// emit a PASS/FAIL verdict on the reference platform.
-fn is_reference_platform() -> bool {
-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
-}
-
-fn platform_label() -> String {
-    format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH)
+    shutdown.shutdown();
+    task.await.unwrap().unwrap();
 }
 
 fn main() {
-    // Multi-threaded runtime: the server's listener task and the
-    // throughput-test clients all want to make progress in parallel.
-    // Cap to a small worker count so the numbers don't depend on
-    // the host's full CPU complement; bench reports the count.
-    let worker_threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    let worker_threads = setting(
+        "WORKERS",
+        std::thread::available_parallelism().map_or(2, |count| count.get().min(4)),
+    );
     println!(
-        "server_udp bench: platform = {}, tokio worker threads = {worker_threads}",
-        platform_label(),
+        "server_udp: {}/{} workers={worker_threads}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
     );
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -315,12 +349,43 @@ fn main() {
         .unwrap();
 
     rt.block_on(async {
-        let bind_addr = spin_up_server().await;
-
-        let samples = measure_latency(bind_addr).await;
-        report_latency(samples);
-
-        let (packets, elapsed) = measure_throughput(bind_addr).await;
-        report_throughput(packets, elapsed);
+        let clients = setting("CLIENTS", 16usize);
+        assert!(clients > 0);
+        let sqlite = setting("SQLITE", false);
+        let window = Duration::from_secs(setting("SECONDS", if sqlite { 5 } else { 0 }));
+        if sqlite {
+            let delay = Duration::from_millis(setting("DB_MS", 2));
+            let positive_ttl = Duration::from_millis(setting("CLIENT_TTL_MS", 250));
+            println!(
+                "SQLite: one connection, simulated_delay={delay:?} client_ttl={positive_ttl:?}"
+            );
+            let database = Database::new(clients, delay);
+            let store = CachedStore::new(
+                database.clone(),
+                CacheConfig {
+                    positive_ttl,
+                    ..CacheConfig::default()
+                },
+            );
+            measure(store, database.clone(), clients, window).await;
+            let writes: i64 = database
+                .connection
+                .lock()
+                .await
+                .query_row("SELECT SUM(accepted) FROM nas", [], |row| row.get(0))
+                .unwrap();
+            println!(
+                "  SQL lookups={} handler_updates={writes}",
+                database.lookups.load(Ordering::Relaxed)
+            );
+        } else {
+            let store = StaticClients::builder()
+                .add(
+                    IpCidr::new(Ipv4Addr::LOCALHOST.into(), 8).unwrap(),
+                    Arc::new(Client::new(SECRET)),
+                )
+                .build();
+            measure(store, NoopHandler, clients, window).await;
+        }
     });
 }

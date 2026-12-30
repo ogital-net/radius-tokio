@@ -351,10 +351,8 @@ pub(crate) mod metrics {
     /// holding connections open without traffic.
     pub(crate) const RADSEC_ACTIVE_CONNECTIONS: &str = "radius_tokio.radsec_active_connections";
 
-    /// Gauge: total entries across every shard of the
-    /// dedup / retransmit cache. Updated after each `insert` (which
-    /// is also when the cache is swept for expired entries), so the
-    /// value lags by at most one packet per source.
+    /// Gauge: entries in a dedup / retransmit cache shard, updated
+    /// after inserts and expiry batches, including idle sweeps.
     pub(crate) const DEDUP_CACHE_SIZE: &str = "radius_tokio.dedup_cache_size";
 
     /// Gauge: entries currently held in the

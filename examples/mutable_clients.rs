@@ -22,7 +22,7 @@
 //! ## Pattern
 //!
 //! State is held inside an `arc_swap::ArcSwap<HashMap<IpAddr,
-//! Arc<Client>>>`. Reads (`lookup_udp`) load the current snapshot
+//! Arc<Client>>>`. Reads (`lookup_udp_now` and `lookup_udp`) load the current snapshot
 //! lock-free; writes (`upsert`, `remove`) clone the map, mutate the
 //! clone, and atomically publish it. Inflight readers keep their
 //! snapshot alive via `Arc`, so a write never blocks or invalidates
@@ -42,6 +42,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::task::Poll;
 
 use arc_swap::ArcSwap;
 use radius_tokio::server::{Client, ClientStore};
@@ -98,6 +99,10 @@ impl MutableClients {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    fn find(&self, src: SocketAddr) -> Option<Arc<Client>> {
+        self.table.load().get(&src.ip()).cloned()
+    }
 }
 
 impl Default for MutableClients {
@@ -107,14 +112,12 @@ impl Default for MutableClients {
 }
 
 impl ClientStore for MutableClients {
+    fn lookup_udp_now(&self, src: SocketAddr) -> Poll<Option<Arc<Client>>> {
+        Poll::Ready(self.find(src))
+    }
+
     fn lookup_udp(&self, src: SocketAddr) -> impl Future<Output = Option<Arc<Client>>> + Send {
-        // `load` returns a `Guard<Arc<Map>>`; clone the inner Arc
-        // out of the entry so we don't hold the guard across the
-        // await point. (There is no real await here, but writing it
-        // this way keeps the future `Send` for any inner type.)
-        let snapshot = self.table.load();
-        let result = snapshot.get(&src.ip()).map(Arc::clone);
-        async move { result }
+        std::future::ready(self.find(src))
     }
 }
 
@@ -151,10 +154,10 @@ async fn main() {
     // already dispatched against the prior snapshot still completes
     // safely with the old `Arc<Client>`.
     store.remove(beta_ip);
-    assert!(store
-        .lookup_udp(SocketAddr::new(beta_ip, 1812))
-        .await
-        .is_none());
+    assert!(matches!(
+        store.lookup_udp_now(SocketAddr::new(beta_ip, 1812)),
+        Poll::Ready(None)
+    ));
     println!("after remove: {} clients", store.len());
 
     // To plug this into a real `Server`, just hand it to the
@@ -162,9 +165,10 @@ async fn main() {
     //
     // ```ignore
     // Server::builder()
-    //     .clients(Arc::new(store))
+    //     .clients(store)
     //     .handler(MyHandler)
     //     .listen_udp("0.0.0.0:1812".parse()?)
+    //     .build()?
     //     .run()
     //     .await?;
     // ```
