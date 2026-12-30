@@ -33,16 +33,16 @@ mod obs;
 #[cfg(feature = "server")]
 pub mod server;
 
-/// Memory-BIO TLS context and connection wrappers backed by `aws-lc-sys`.
+/// Memory-BIO TLS and packet-BIO DTLS wrappers backed by `aws-lc-sys`.
 ///
-/// Available with the `tls` feature (also enabled by `radsec`).
+/// Available with the `tls` feature (also enabled by `radsec` and `dtls`).
 #[cfg(feature = "tls")]
 pub use crypto::tls;
 
-/// PKI helpers (private CA and leaf certificate issuance) for RadSec
-/// deployments.
+/// PKI helpers (private CA and leaf certificate issuance) for RadSec and
+/// RADIUS/DTLS deployments.
 ///
-/// Available with the `tls` feature (also enabled by `radsec`).
+/// Available with the `tls` feature (also enabled by `radsec` and `dtls`).
 #[cfg(feature = "tls")]
 pub use crypto::pki;
 

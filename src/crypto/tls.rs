@@ -856,7 +856,7 @@ unsafe impl Sync for PeerCertificate {}
 impl PeerCertificate {
     /// Wrap an owned `X509*` (e.g. from `SSL_get_peer_certificate`)
     /// without bumping the refcount.
-    fn from_owned(cert: NonNull<X509>) -> Self {
+    pub(super) fn from_owned(cert: NonNull<X509>) -> Self {
         Self {
             cert: X509Owned(cert),
         }
@@ -1263,8 +1263,8 @@ impl TlsContext {
         client_ca_pem: Option<&[u8]>,
         is_client: bool,
     ) -> Result<Self, TlsError> {
-        // SAFETY: TLS_server_method returns a pointer to a static
-        // SSL_METHOD, never NULL.
+        // SAFETY: TLS_server_method / TLS_client_method return a pointer
+        // to a static SSL_METHOD, never NULL.
         let method = unsafe {
             if is_client {
                 TLS_client_method()
@@ -1272,147 +1272,161 @@ impl TlsContext {
                 TLS_server_method()
             }
         };
-        // SAFETY: SSL_CTX_new returns NULL on alloc failure; we
-        // check.
-        let raw_ctx = unsafe { SSL_CTX_new(method) };
-        let ctx = SslCtx(NonNull::new(raw_ctx).ok_or(TlsError::Init("SSL_CTX_new"))?);
-
-        // Pin a TLS 1.2 floor. RFC 6614 \u00a72.3 forbids TLS \u2264 1.0;
-        // RFC 9325 / BCP 195 \u00a74.1 mandates TLS 1.2 (or 1.3) for any
-        // new deployment, and aws-lc's TLS 1.2 cipher defaults
-        // exclude RC4, 3DES, and non-AEAD suites. We accept the
-        // current aws-lc maximum (TLS 1.3 today) so the listener
-        // negotiates the strongest version both peers support.
-        // SAFETY: ctx is valid; the version constant comes from
-        // aws-lc's bindings. The function returns 1 on success.
-        // The cast widens i32 to u16 \u2014 both TLS1_2_VERSION (771) and
-        // TLS1_3_VERSION (772) fit in u16.
+        // Pin a TLS 1.2 floor. RFC 6614 section 2.3 forbids TLS <= 1.0;
+        // RFC 9325 / BCP 195 section 4.1 mandates TLS 1.2 (or 1.3) for
+        // any new deployment, and aws-lc's TLS 1.2 cipher defaults
+        // exclude RC4, 3DES, and non-AEAD suites. We accept the current
+        // aws-lc maximum (TLS 1.3 today) so the listener negotiates the
+        // strongest version both peers support.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let r = unsafe { SSL_CTX_set_min_proto_version(ctx.0.as_ptr(), TLS1_2_VERSION as u16) };
-        if r != 1 {
-            return Err(TlsError::Ssl(pop_err("SSL_CTX_set_min_proto_version")));
-        }
-
-        // Parse cert + key, install both, then verify the pair.
-        let cert = X509Owned::from_pem(cert_chain_pem)?;
-        let key = EvpPkeyOwned::from_pem(key_pem)?;
-        // SAFETY: ctx and cert/key are valid; functions take an
-        // additional reference internally so our owners stay valid.
-        let r = unsafe { SSL_CTX_use_certificate(ctx.0.as_ptr(), cert.0.as_ptr()) };
-        if r != 1 {
-            return Err(TlsError::Ssl(pop_err("SSL_CTX_use_certificate")));
-        }
-        let r = unsafe { SSL_CTX_use_PrivateKey(ctx.0.as_ptr(), key.0.as_ptr()) };
-        if r != 1 {
-            // aws-lc surfaces a cert/key mismatch as
-            // `X509_R_KEY_VALUES_MISMATCH` from `SSL_CTX_use_PrivateKey`
-            // itself, before our explicit `SSL_CTX_check_private_key`
-            // call below ever runs. Map that specific case to the
-            // typed [`TlsError::KeyMismatch`] variant so consumers
-            // can distinguish operator-configuration errors from
-            // generic libssl failures.
-            let msg = pop_err("SSL_CTX_use_PrivateKey");
-            if msg.contains("KEY_VALUES_MISMATCH") {
-                return Err(TlsError::KeyMismatch);
-            }
-            return Err(TlsError::Ssl(msg));
-        }
-        // SAFETY: ctx valid; checks the most recently installed
-        // cert against the most recently installed key.
-        let r = unsafe { SSL_CTX_check_private_key(ctx.0.as_ptr()) };
-        if r != 1 {
-            return Err(TlsError::KeyMismatch);
-        }
-        // The X509 / EVP_PKEY can drop now; SSL_CTX bumped their refcounts.
-        drop(cert);
-        drop(key);
-
-        let chain = new_mem_bio_readonly(cert_chain_pem)?;
-        let mut leaf = true;
-        loop {
-            // SAFETY: chain is a valid PEM BIO; NULL means no further certificate.
-            let raw = unsafe {
-                PEM_read_bio_X509(
-                    chain.0.as_ptr(),
-                    std::ptr::null_mut(),
-                    None,
-                    std::ptr::null_mut(),
-                )
-            };
-            let Some(raw) = NonNull::new(raw) else {
-                break;
-            };
-            let cert = X509Owned(raw);
-            if leaf {
-                leaf = false;
-                continue;
-            }
-            // SAFETY: ctx and cert are valid; ownership transfers only on success.
-            if unsafe { SSL_CTX_add_extra_chain_cert(ctx.0.as_ptr(), cert.0.as_ptr()) } != 1 {
-                return Err(TlsError::Ssl(pop_err("SSL_CTX_add_extra_chain_cert")));
-            }
-            std::mem::forget(cert);
-        }
-
-        if let Some(pem) = client_ca_pem {
-            // Trust anchors for the *client* certs. Required for
-            // RadSec - see the doc comment on `server()` for why we
-            // don't fall back to the platform store.
-            install_client_cas(&ctx, pem)?;
-
-            // Mandatory mTLS for RadSec: peer MUST present a cert
-            // and its chain MUST validate against the configured
-            // trust store. No application callback - passing
-            // libssl's check *is* the gate.
-            // SAFETY: ctx valid; passing `None` for the verify
-            // callback tells libssl to use its built-in chain-
-            // validation result verbatim.
-            unsafe {
-                SSL_CTX_set_verify(
-                    ctx.0.as_ptr(),
-                    SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
-                    None,
-                );
-            }
-            // Cap the accepted chain depth. RFC 5280 doesn't fix a
-            // ceiling; `radsecproxy` uses 5 + 1 (leaf + 5
-            // intermediates), which covers every realistic RadSec
-            // PKI and rejects pathologically long cross-signed
-            // chains predictably.
-            // SAFETY: ctx valid; depth fits trivially in c_int.
-            unsafe { SSL_CTX_set_verify_depth(ctx.0.as_ptr(), MAX_CERT_DEPTH) };
-        }
-        // No `else` branch: libssl defaults to `SSL_VERIFY_NONE`
-        // (no `CertificateRequest`, peer cert is optional and not
-        // chain-validated when absent). That is exactly what
-        // EAP-PEAP / TTLS / FAST want.
-
-        // Disable session resumption. RadSec connections are
-        // long-lived (one per NAS, kept open for the device's
-        // lifetime), so neither TLS 1.2 session tickets nor TLS 1.3
-        // PSK resumption tickets buy anything - they only widen the
-        // attack surface (ticket-key compromise -> offline
-        // decryption of recorded sessions). Match `radsecproxy`'s
-        // posture.
-        // SAFETY: ctx valid; SSL_CTX_set_options OR-merges the new
-        // flags with the existing option mask and returns the new
-        // value. The cast widens i32 to u32 - `SSL_OP_NO_TICKET` is
-        // a positive bitflag (16384 today) and stays in range.
-        #[allow(clippy::cast_sign_loss)]
-        unsafe {
-            SSL_CTX_set_options(ctx.0.as_ptr(), SSL_OP_NO_TICKET as u32);
-        }
-        // TLS 1.3: zero NewSessionTicket messages. Has no effect
-        // pre-1.3, where `SSL_OP_NO_TICKET` already wins.
-        // SAFETY: ctx valid.
-        let _ = unsafe { SSL_CTX_set_num_tickets(ctx.0.as_ptr(), 0) };
-
+        let min_version = TLS1_2_VERSION as u16;
+        let ctx = build_ssl_ctx(
+            method,
+            min_version,
+            0,
+            cert_chain_pem,
+            key_pem,
+            client_ca_pem,
+        )?;
         Ok(Self {
             inner: Arc::new(ctx),
             is_client,
             requires_client_certificate: !is_client && client_ca_pem.is_some(),
         })
     }
+}
+
+/// Shared `SSL_CTX` constructor for both stream TLS ([`TlsContext`]) and
+/// datagram DTLS ([`DtlsContext`]).
+///
+/// Installs the leaf certificate, matching private key, any intermediate
+/// chain certificates, optional peer trust anchors + `CertificateRequest`
+/// CA DN list, mandatory mTLS verification (`SSL_VERIFY_PEER |
+/// SSL_VERIFY_FAIL_IF_NO_PEER_CERT`) when `peer_ca_pem` is supplied, and
+/// disables session tickets (`SSL_OP_NO_TICKET` + zero TLS 1.3 tickets).
+pub(super) fn build_ssl_ctx(
+    method: *const aws_lc_sys::SSL_METHOD,
+    min_proto_version: u16,
+    extra_options: u32,
+    cert_chain_pem: &[u8],
+    key_pem: &[u8],
+    peer_ca_pem: Option<&[u8]>,
+) -> Result<SslCtx, TlsError> {
+    // SAFETY: `method` is a valid static SSL_METHOD pointer supplied by
+    // the caller; SSL_CTX_new returns NULL on allocation failure.
+    let raw_ctx = unsafe { SSL_CTX_new(method) };
+    let ctx = SslCtx(NonNull::new(raw_ctx).ok_or(TlsError::Init("SSL_CTX_new"))?);
+
+    // SAFETY: ctx is valid; `min_proto_version` is a protocol version
+    // constant supported by `method`. Returns 1 on success.
+    let r = unsafe { SSL_CTX_set_min_proto_version(ctx.0.as_ptr(), min_proto_version) };
+    if r != 1 {
+        return Err(TlsError::Ssl(pop_err("SSL_CTX_set_min_proto_version")));
+    }
+
+    // Parse cert + key, install both, then verify the pair.
+    let cert = X509Owned::from_pem(cert_chain_pem)?;
+    let key = EvpPkeyOwned::from_pem(key_pem)?;
+    // SAFETY: ctx and cert/key are valid; functions take an
+    // additional reference internally so our owners stay valid.
+    let r = unsafe { SSL_CTX_use_certificate(ctx.0.as_ptr(), cert.0.as_ptr()) };
+    if r != 1 {
+        return Err(TlsError::Ssl(pop_err("SSL_CTX_use_certificate")));
+    }
+    let r = unsafe { SSL_CTX_use_PrivateKey(ctx.0.as_ptr(), key.0.as_ptr()) };
+    if r != 1 {
+        // aws-lc surfaces a cert/key mismatch as
+        // `X509_R_KEY_VALUES_MISMATCH` from `SSL_CTX_use_PrivateKey`
+        // itself, before our explicit `SSL_CTX_check_private_key`
+        // call below ever runs. Map that specific case to the
+        // typed [`TlsError::KeyMismatch`] variant so consumers
+        // can distinguish operator-configuration errors from
+        // generic libssl failures.
+        let msg = pop_err("SSL_CTX_use_PrivateKey");
+        if msg.contains("KEY_VALUES_MISMATCH") {
+            return Err(TlsError::KeyMismatch);
+        }
+        return Err(TlsError::Ssl(msg));
+    }
+    // SAFETY: ctx valid; checks the most recently installed
+    // cert against the most recently installed key.
+    let r = unsafe { SSL_CTX_check_private_key(ctx.0.as_ptr()) };
+    if r != 1 {
+        return Err(TlsError::KeyMismatch);
+    }
+    // The X509 / EVP_PKEY can drop now; SSL_CTX bumped their refcounts.
+    drop(cert);
+    drop(key);
+
+    let chain = new_mem_bio_readonly(cert_chain_pem)?;
+    let mut leaf = true;
+    loop {
+        // SAFETY: chain is a valid PEM BIO; NULL means no further certificate.
+        let raw = unsafe {
+            PEM_read_bio_X509(
+                chain.0.as_ptr(),
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            )
+        };
+        let Some(raw) = NonNull::new(raw) else {
+            break;
+        };
+        let cert = X509Owned(raw);
+        if leaf {
+            leaf = false;
+            continue;
+        }
+        // SAFETY: ctx and cert are valid; ownership transfers only on success.
+        if unsafe { SSL_CTX_add_extra_chain_cert(ctx.0.as_ptr(), cert.0.as_ptr()) } != 1 {
+            return Err(TlsError::Ssl(pop_err("SSL_CTX_add_extra_chain_cert")));
+        }
+        std::mem::forget(cert);
+    }
+
+    if let Some(pem) = peer_ca_pem {
+        // Trust anchors for peer certificates (no platform store fallback).
+        install_client_cas(&ctx, pem)?;
+
+        // Mandatory mTLS: peer MUST present a cert and its chain MUST
+        // validate against the configured trust store.
+        // SAFETY: ctx valid; passing `None` for the verify callback
+        // tells libssl to use its built-in chain-validation result.
+        unsafe {
+            SSL_CTX_set_verify(
+                ctx.0.as_ptr(),
+                SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                None,
+            );
+        }
+        // Cap the accepted chain depth. `radsecproxy` uses 5 + 1
+        // (leaf + 5 intermediates), covering realistic private PKIs
+        // while rejecting pathologically long cross-signed chains.
+        // SAFETY: ctx valid; depth fits trivially in c_int.
+        unsafe { SSL_CTX_set_verify_depth(ctx.0.as_ptr(), MAX_CERT_DEPTH) };
+    }
+    // No `else` branch: libssl defaults to `SSL_VERIFY_NONE`
+    // (no `CertificateRequest`, peer cert is optional and not
+    // chain-validated when absent). That is what EAP-PEAP / TTLS want.
+
+    // Disable session resumption. RadSec and RADIUS/DTLS sessions are
+    // long-lived, so session tickets only widen the attack surface
+    // (ticket-key compromise -> offline decryption of recorded sessions).
+    // SAFETY: ctx valid; SSL_CTX_set_options OR-merges the new flags
+    // with the existing option mask. `SSL_OP_NO_TICKET` is a positive
+    // bitflag (16384 today) and fits in u32.
+    #[allow(clippy::cast_sign_loss)]
+    let options = (SSL_OP_NO_TICKET as u32) | extra_options;
+    // SAFETY: ctx is valid.
+    unsafe {
+        SSL_CTX_set_options(ctx.0.as_ptr(), options);
+    }
+    // TLS 1.3: zero NewSessionTicket messages. No-op for TLS 1.2 / DTLS 1.2.
+    // SAFETY: ctx valid.
+    let _ = unsafe { SSL_CTX_set_num_tickets(ctx.0.as_ptr(), 0) };
+
+    Ok(ctx)
 }
 
 /// Maximum certificate-chain depth accepted by RadSec listeners
@@ -2079,6 +2093,9 @@ pub enum HandshakeState {
     /// Handshake completed; subsequent record traffic is allowed.
     Established,
 }
+
+mod dtls;
+pub use dtls::{DtlsConnection, DtlsContext, DEFAULT_HANDSHAKE_MTU};
 
 #[cfg(test)]
 pub(crate) mod test_client;
