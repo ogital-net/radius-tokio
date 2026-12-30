@@ -160,14 +160,24 @@ impl Drop for UdpClient {
     }
 }
 
+pub(crate) fn is_recoverable_recv_error(error: &io::Error) -> bool {
+    // Windows surfaces an ICMP port-unreachable response as a connection
+    // reset on the next recv_from, even for an unconnected UDP socket.
+    error.kind() == io::ErrorKind::ConnectionReset
+}
+
 async fn read_replies(socket: Arc<UdpSocket>, registry: Arc<Registry>) {
     let mut buffer = vec![0; MAX_PACKET_LEN + 1];
     loop {
-        if let Ok((length, peer)) = socket.recv_from(&mut buffer).await {
-            registry.deliver(peer, &buffer[..length]);
-        } else {
-            registry.close();
-            return;
+        match socket.recv_from(&mut buffer).await {
+            Ok((length, peer)) => {
+                registry.deliver(peer, &buffer[..length]);
+            }
+            Err(error) if is_recoverable_recv_error(&error) => {}
+            Err(_) => {
+                registry.close();
+                return;
+            }
         }
     }
 }
@@ -176,6 +186,16 @@ async fn read_replies(socket: Arc<UdpSocket>, registry: Arc<Registry>) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn connection_reset_is_recoverable_but_other_errors_are_terminal() {
+        assert!(is_recoverable_recv_error(&io::Error::from(
+            io::ErrorKind::ConnectionReset
+        )));
+        assert!(!is_recoverable_recv_error(&io::Error::from(
+            io::ErrorKind::BrokenPipe
+        )));
+    }
 
     #[tokio::test]
     async fn observer_reports_initial_send_and_identical_retries() {

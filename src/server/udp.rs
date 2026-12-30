@@ -57,6 +57,7 @@ use tokio::task::JoinSet;
 use crate::codec::header::MAX_PACKET_LEN;
 #[cfg(feature = "metrics")]
 use crate::obs::metrics;
+use crate::transport::udp::is_recoverable_recv_error;
 
 use super::dedup::DedupCache;
 use super::handler::Handler;
@@ -128,11 +129,9 @@ where
                 (src, client, Cow::Owned(datagram))
             }
             res = socket.recv_from(&mut buf) => {
-                // Tokio's I/O driver retries `WouldBlock`/`EINTR`
-                // internally, so any error surfaced here is terminal
-                // for the socket (e.g. ENOTCONN, EBADF). Bubble it up.
                 let (len, src) = match res {
                     Ok(received) => received,
+                    Err(error) if is_recoverable_recv_error(&error) => continue,
                     Err(error) => break Err(error),
                 };
 
