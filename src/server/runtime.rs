@@ -1,5 +1,5 @@
-//! [`Server`] driver: owns the UDP listener tasks and the shutdown
-//! channel.
+//! [`Server`] driver: owns the UDP, `RadSec`, and `RADIUS/DTLS`
+//! listener tasks and the shutdown channel.
 //!
 //! Built via [`Server::builder`]: register a [`ClientStore`] and a
 //! [`Handler`], list the addresses to bind, then call [`Server::run`]
@@ -12,7 +12,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -20,149 +19,25 @@ use tokio::task::JoinSet;
 use tokio::net::TcpListener;
 
 use super::dedup::{DedupCache, DEFAULT_DEDUP_BYTES, MAX_REPLY_COST};
+#[cfg(feature = "dtls")]
+use super::dtls::{serve_dtls, DtlsServerConfig};
 use super::handler::Handler;
 #[cfg(feature = "radsec")]
-use super::radsec::{serve_radsec, ConnectionRegistry, DEFAULT_MAX_IN_FLIGHT_RADSEC};
+use super::radsec::{serve_radsec, DEFAULT_MAX_IN_FLIGHT_RADSEC};
+#[cfg(any(feature = "radsec", feature = "dtls"))]
+use super::registry::ConnectionRegistry;
 use super::role::ListenerRole;
 use super::status::StatusServerPolicy;
 use super::store::ClientStore;
 use super::udp::{
     serve_udp, DEFAULT_DEDUP_TTL, DEFAULT_MAX_IN_FLIGHT, DEFAULT_MAX_PENDING_LOOKUPS,
 };
+use crate::transport::udp::bind_udp_socket;
 
+#[cfg(feature = "dtls")]
+use crate::tls::DtlsContext;
 #[cfg(feature = "radsec")]
 use crate::tls::TlsContext;
-
-/// Bind a UDP listener with the socket options FreeRADIUS has long
-/// considered table stakes for AAA traffic:
-///
-/// * **IPv4: disable Path MTU Discovery** (`IP_MTU_DISCOVER =
-///   IP_PMTUDISC_DONT` on Linux, `IP_DONTFRAG = 0` on BSD/macOS).
-///   The kernel default on modern Linux is `IP_PMTUDISC_WANT`,
-///   which sets `DF=1` on outgoing replies; an Access-Accept that
-///   exceeds the path MTU (common with EAP-Message payloads) is
-///   then dropped with an ICMP "fragmentation needed" instead of
-///   being IP-fragmented end-to-end. RADIUS frames are bounded at
-///   4096 octets (RFC 2865 section 3) and fragmentation is the expected
-///   recovery path; PMTUD just turns transient MTU mismatches
-///   into hard delivery failures.
-/// * **IPv6: set `IPV6_V6ONLY`.** The dual-stack default for a
-///   wildcard IPv6 bind is platform-dependent (Linux honors the
-///   `net.ipv6.bindv6only` sysctl, BSD/Windows default to
-///   v6-only, macOS varies). Forcing it on means
-///   `listen_udp(v4_addr).listen_udp(v6_addr)` is two clean
-///   single-family listeners on every platform, with no implicit
-///   `::ffff:0.0.0.0/96` reception on the IPv6 socket.
-///
-/// All other knobs (`SO_RCVBUF`, `SO_BINDTODEVICE`,
-/// `SO_REUSEPORT`, ...) stay at kernel defaults; we'll add explicit
-/// builder hooks if and when consumers ask for them.
-fn bind_udp(addr: SocketAddr) -> io::Result<UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-
-    let domain = match addr {
-        SocketAddr::V4(_) => Domain::IPV4,
-        SocketAddr::V6(_) => Domain::IPV6,
-    };
-    let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
-    sock.set_nonblocking(true)?;
-
-    if matches!(addr, SocketAddr::V6(_)) {
-        // Match FreeRADIUS: never accept v4-mapped traffic on a
-        // socket the operator asked to bind as IPv6.
-        sock.set_only_v6(true)?;
-    }
-    if matches!(addr, SocketAddr::V4(_)) {
-        // socket2 doesn't expose IP_MTU_DISCOVER / IP_DONTFRAG, so
-        // we drop into raw `setsockopt`. Best-effort: silently
-        // tolerate platforms where neither name resolves.
-        set_v4_dontfrag(&sock);
-    }
-
-    sock.bind(&addr.into())?;
-    UdpSocket::from_std(sock.into())
-}
-
-/// Disable Path MTU Discovery / clear the DF bit on outgoing IPv4
-/// datagrams. Mirrors FreeRADIUS's behavior in `listen_bind`
-/// (`src/main/listen.c`). Best-effort: any failure is logged via
-/// `tracing` (when enabled) and otherwise silently ignored - the
-/// listener still functions, just with the kernel's PMTUD policy.
-#[cfg(unix)]
-#[allow(unused_variables)]
-fn set_v4_dontfrag(sock: &socket2::Socket) {
-    use std::os::fd::AsRawFd;
-
-    // Linux / Android: IP_MTU_DISCOVER = IP_PMTUDISC_DONT.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        // c_int is 4 bytes on every platform we support; the
-        // `as` cast here cannot truncate.
-        #[allow(clippy::cast_possible_truncation)]
-        const OPTLEN: libc::socklen_t = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        let val: libc::c_int = libc::IP_PMTUDISC_DONT;
-        // SAFETY: fd is a valid open IPv4 UDP socket; `&val` is a
-        // 4-byte readable buffer with the matching `optlen`.
-        let rc = unsafe {
-            libc::setsockopt(
-                sock.as_raw_fd(),
-                libc::IPPROTO_IP,
-                libc::IP_MTU_DISCOVER,
-                std::ptr::addr_of!(val).cast(),
-                OPTLEN,
-            )
-        };
-        if rc != 0 {
-            debug!(
-                event = "udp_bind_pmtud_failed",
-                errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
-            );
-        }
-    }
-
-    // BSD / macOS: IP_DONTFRAG = 0.
-    #[cfg(any(
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-        target_os = "macos",
-        target_os = "ios",
-    ))]
-    {
-        // `IP_DONTFRAG` isn't in every libc target's constants
-        // table, so hard-code the BSD value (67). Matches FR's
-        // `IP_DONTFRAG` use in src/main/listen.c.
-        const IP_DONTFRAG: libc::c_int = 67;
-        // c_int is 4 bytes on every platform we support; the
-        // `as` cast here cannot truncate.
-        #[allow(clippy::cast_possible_truncation)]
-        const OPTLEN: libc::socklen_t = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        let val: libc::c_int = 0;
-        // SAFETY: see Linux branch.
-        let rc = unsafe {
-            libc::setsockopt(
-                sock.as_raw_fd(),
-                libc::IPPROTO_IP,
-                IP_DONTFRAG,
-                std::ptr::addr_of!(val).cast(),
-                OPTLEN,
-            )
-        };
-        if rc != 0 {
-            debug!(
-                event = "udp_bind_pmtud_failed",
-                errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
-            );
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn set_v4_dontfrag(_sock: &socket2::Socket) {
-    // Windows / WASI: no equivalent in this crate's supported
-    // matrix today. Reserved for a future contributor.
-}
 
 /// Cloneable handle to request a graceful shutdown of a running
 /// [`Server`].
@@ -209,6 +84,31 @@ impl RadSecRevoker {
     }
 }
 
+/// Cloneable handle for tearing down `RADIUS/DTLS` sessions bound to a
+/// specific client. Created via [`Server::dtls_revoker`].
+#[cfg(feature = "dtls")]
+#[derive(Clone)]
+pub struct DtlsRevoker {
+    sessions: Arc<ConnectionRegistry>,
+}
+
+#[cfg(feature = "dtls")]
+impl std::fmt::Debug for DtlsRevoker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DtlsRevoker").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "dtls")]
+impl DtlsRevoker {
+    /// Tears down every active `RADIUS/DTLS` session bound to `client_id`
+    /// and returns the number of sessions signaled.
+    #[must_use]
+    pub fn revoke(&self, client_id: super::client::ClientId) -> usize {
+        self.sessions.close_for(client_id)
+    }
+}
+
 /// Active RADIUS server. Construct via [`Server::builder`].
 #[derive(Debug)]
 pub struct Server<S, H> {
@@ -217,14 +117,20 @@ pub struct Server<S, H> {
     udp_binds: Vec<(SocketAddr, ListenerRole)>,
     #[cfg(feature = "radsec")]
     radsec_binds: Vec<(SocketAddr, TlsContext, ListenerRole)>,
+    #[cfg(feature = "dtls")]
+    dtls_binds: Vec<(SocketAddr, DtlsContext, ListenerRole)>,
     #[cfg(feature = "radsec")]
     connections: Arc<ConnectionRegistry>,
+    #[cfg(feature = "dtls")]
+    dtls_sessions: Arc<ConnectionRegistry>,
     dedup_ttl: Duration,
     dedup_cache_bytes: usize,
     max_in_flight_udp: usize,
     max_pending_udp_lookups: usize,
     #[cfg(feature = "radsec")]
     max_in_flight_radsec_per_connection: usize,
+    #[cfg(feature = "dtls")]
+    dtls_config: DtlsServerConfig,
     status_policy: Arc<StatusServerPolicy>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
@@ -246,16 +152,25 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
         }
     }
 
-    /// Tears down every active `RadSec` connection bound to `client_id` and
-    /// returns the number of connections signaled.
+    /// Tears down every active `RadSec` connection and `RADIUS/DTLS`
+    /// session bound to `client_id` and returns the total count signaled.
     ///
-    /// UDP traffic is unaffected. Call this when revoking a client at runtime
-    /// so established TLS sessions do not continue authenticating under the
-    /// old record. Idempotent.
-    #[cfg(feature = "radsec")]
+    /// Plain UDP traffic is unaffected. Call this when revoking a client
+    /// at runtime so established TLS and DTLS sessions do not continue
+    /// authenticating under the old record. Idempotent.
+    #[cfg(any(feature = "radsec", feature = "dtls"))]
     #[must_use]
     pub fn close_connections_for(&self, client_id: super::client::ClientId) -> usize {
-        self.connections.close_for(client_id)
+        let mut closed = 0;
+        #[cfg(feature = "radsec")]
+        {
+            closed += self.connections.close_for(client_id);
+        }
+        #[cfg(feature = "dtls")]
+        {
+            closed += self.dtls_sessions.close_for(client_id);
+        }
+        closed
     }
 
     /// Returns a cloneable [`RadSecRevoker`] for revoking active `RadSec`
@@ -265,6 +180,17 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
     pub fn radsec_revoker(&self) -> RadSecRevoker {
         RadSecRevoker {
             connections: Arc::clone(&self.connections),
+        }
+    }
+
+    /// Returns a cloneable [`DtlsRevoker`] for revoking active
+    /// `RADIUS/DTLS` sessions from outside the task driving
+    /// [`run`](Self::run).
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn dtls_revoker(&self) -> DtlsRevoker {
+        DtlsRevoker {
+            sessions: Arc::clone(&self.dtls_sessions),
         }
     }
 
@@ -279,10 +205,14 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
     /// graceful shutdown.
     pub async fn run(self) -> io::Result<()> {
         #[cfg(feature = "radsec")]
-        let no_listeners = self.udp_binds.is_empty() && self.radsec_binds.is_empty();
+        let has_radsec = !self.radsec_binds.is_empty();
         #[cfg(not(feature = "radsec"))]
-        let no_listeners = self.udp_binds.is_empty();
-        if no_listeners {
+        let has_radsec = false;
+        #[cfg(feature = "dtls")]
+        let has_dtls = !self.dtls_binds.is_empty();
+        #[cfg(not(feature = "dtls"))]
+        let has_dtls = false;
+        if self.udp_binds.is_empty() && !has_radsec && !has_dtls {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Server::run called with no listeners configured",
@@ -292,7 +222,7 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
         let mut tasks = JoinSet::new();
         let mut caches = Vec::new();
         for (addr, role) in &self.udp_binds {
-            let socket = bind_udp(*addr)?;
+            let socket = bind_udp_socket(*addr)?;
             let cache = Arc::new(DedupCache::with_budget(
                 self.dedup_ttl,
                 self.dedup_cache_bytes,
@@ -335,49 +265,78 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
             ));
         }
 
+        #[cfg(feature = "dtls")]
+        for (addr, ctx, role) in &self.dtls_binds {
+            let socket = bind_udp_socket(*addr)?;
+            let cache = Arc::new(DedupCache::with_budget(
+                self.dedup_ttl,
+                self.dedup_cache_bytes,
+            ));
+            caches.push(Arc::clone(&cache));
+            debug!(event = "dtls_bind", %addr, role = ?role);
+            tasks.spawn(serve_dtls(
+                socket,
+                ctx.clone(),
+                Arc::clone(&self.store),
+                Arc::clone(&self.handler),
+                Arc::clone(&cache),
+                Arc::clone(&self.dtls_sessions),
+                *role,
+                Arc::clone(&self.status_policy),
+                self.dtls_config,
+                self.shutdown_rx.clone(),
+            ));
+        }
+
         // Drop our own copy of the receiver so a future-proof
         // `Sender::closed` would actually fire if every task exited.
         drop(self.shutdown_rx);
 
-        // Drive the join set; first error wins.
-        let mut first_err: Option<io::Error> = None;
-        let mut cleanup = tokio::time::interval(Duration::from_secs(1));
-        cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        while !tasks.is_empty() {
-            let joined = tokio::select! {
-                Some(joined) = tasks.join_next() => joined,
-                _ = cleanup.tick() => {
-                    for cache in &caches {
-                        cache.sweep_expired().await;
-                    }
-                    continue;
+        drive_listener_tasks(tasks, caches, &self.shutdown_tx).await
+    }
+}
+
+async fn drive_listener_tasks(
+    mut tasks: JoinSet<io::Result<()>>,
+    caches: Vec<Arc<DedupCache>>,
+    shutdown_tx: &watch::Sender<bool>,
+) -> io::Result<()> {
+    let mut first_err: Option<io::Error> = None;
+    let mut cleanup = tokio::time::interval(Duration::from_secs(1));
+    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while !tasks.is_empty() {
+        let joined = tokio::select! {
+            Some(joined) = tasks.join_next() => joined,
+            _ = cleanup.tick() => {
+                for cache in &caches {
+                    cache.sweep_expired().await;
                 }
-            };
-            match joined {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                    // Propagate shutdown so the remaining tasks drain.
-                    let _ = self.shutdown_tx.send(true);
+                continue;
+            }
+        };
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
                 }
-                Err(join) => {
-                    if first_err.is_none() {
-                        first_err = Some(io::Error::other(join.to_string()));
-                    }
-                    let _ = self.shutdown_tx.send(true);
+                let _ = shutdown_tx.send(true);
+            }
+            Err(join) => {
+                if first_err.is_none() {
+                    first_err = Some(io::Error::other(join.to_string()));
                 }
+                let _ = shutdown_tx.send(true);
             }
         }
+    }
 
-        if let Some(e) = first_err {
-            warn!(event = "server_exit", error = %e);
-            Err(e)
-        } else {
-            debug!(event = "server_exit");
-            Ok(())
-        }
+    if let Some(e) = first_err {
+        warn!(event = "server_exit", error = %e);
+        Err(e)
+    } else {
+        debug!(event = "server_exit");
+        Ok(())
     }
 }
 
@@ -389,12 +348,16 @@ pub struct ServerBuilder<S, H> {
     udp_binds: Vec<(SocketAddr, ListenerRole)>,
     #[cfg(feature = "radsec")]
     radsec_binds: Vec<(SocketAddr, TlsContext, ListenerRole)>,
+    #[cfg(feature = "dtls")]
+    dtls_binds: Vec<(SocketAddr, DtlsContext, ListenerRole)>,
     dedup_ttl: Duration,
     dedup_cache_bytes: usize,
     max_in_flight_udp: usize,
     max_pending_udp_lookups: usize,
     #[cfg(feature = "radsec")]
     max_in_flight_radsec_per_connection: usize,
+    #[cfg(feature = "dtls")]
+    dtls_config: DtlsServerConfig,
     status_policy: StatusServerPolicy,
 }
 
@@ -406,12 +369,16 @@ impl<S, H> Default for ServerBuilder<S, H> {
             udp_binds: Vec::new(),
             #[cfg(feature = "radsec")]
             radsec_binds: Vec::new(),
+            #[cfg(feature = "dtls")]
+            dtls_binds: Vec::new(),
             dedup_ttl: DEFAULT_DEDUP_TTL,
             dedup_cache_bytes: DEFAULT_DEDUP_BYTES,
             max_in_flight_udp: DEFAULT_MAX_IN_FLIGHT,
             max_pending_udp_lookups: DEFAULT_MAX_PENDING_LOOKUPS,
             #[cfg(feature = "radsec")]
             max_in_flight_radsec_per_connection: DEFAULT_MAX_IN_FLIGHT_RADSEC,
+            #[cfg(feature = "dtls")]
+            dtls_config: DtlsServerConfig::default(),
             status_policy: StatusServerPolicy::default(),
         }
     }
@@ -492,6 +459,48 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
+    /// Adds a `RADIUS/DTLS` (RFC 7360) UDP listen address with
+    /// [`ListenerRole::Any`]. Create the listener context with
+    /// [`DtlsContext::server`] for mutual DTLS 1.2.
+    ///
+    /// For each new DTLS `ClientHello`:
+    ///
+    /// 1. [`ClientStore::admit_dtls`] performs pre-handshake admission
+    ///    (defaults to `false`; override or use [`StaticClients`]).
+    /// 2. The mTLS handshake runs against the trust store in `dtls`.
+    /// 3. [`ClientStore::lookup_dtls_by_cert`] performs post-handshake
+    ///    authorization. Returning `None` sends `close_notify` and drops
+    ///    the session.
+    ///
+    /// Only available with the `dtls` Cargo feature.
+    ///
+    /// [`ClientStore::admit_dtls`]: super::store::ClientStore::admit_dtls
+    /// [`ClientStore::lookup_dtls_by_cert`]:
+    ///     super::store::ClientStore::lookup_dtls_by_cert
+    /// [`StaticClients`]: super::store::StaticClients
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn listen_dtls(mut self, addr: SocketAddr, dtls: DtlsContext) -> Self {
+        self.dtls_binds.push((addr, dtls, ListenerRole::Any));
+        self
+    }
+
+    /// Adds a `RADIUS/DTLS` UDP listen address with an explicit
+    /// [`ListenerRole`].
+    ///
+    /// See [`Self::listen_dtls`] for session-handling details.
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn listen_dtls_with(
+        mut self,
+        addr: SocketAddr,
+        dtls: DtlsContext,
+        role: ListenerRole,
+    ) -> Self {
+        self.dtls_binds.push((addr, dtls, role));
+        self
+    }
+
     /// Sets the server-wide `Status-Server` (RFC 5997) policy.
     ///
     /// Defaults to [`StatusServerPolicy::Enabled`].
@@ -555,13 +564,70 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
+    /// Sets the maximum number of concurrent `RADIUS/DTLS` sessions tracked
+    /// per DTLS listener (default `4096`).
+    ///
+    /// Once full, additional `ClientHello` datagrams are dropped without
+    /// evicting active unexpired sessions.
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn max_dtls_sessions(mut self, limit: usize) -> Self {
+        self.dtls_config.max_sessions = limit;
+        self
+    }
+
+    /// Sets the cap on concurrent half-open `RADIUS/DTLS` handshakes per
+    /// DTLS listener (default `256`).
+    ///
+    /// Bounds memory consumed by pending `SSL` state and handshake fragment
+    /// reassembly buffers (RFC 7360 section 5.1.1 / section 10.3).
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn max_pending_dtls_handshakes(mut self, limit: usize) -> Self {
+        self.dtls_config.max_pending_handshakes = limit;
+        self
+    }
+
+    /// Sets the deadline for completing a `RADIUS/DTLS` handshake before
+    /// partial state and buffered fragments are discarded (default `30s`).
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn dtls_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.dtls_config.handshake_timeout = timeout;
+        self
+    }
+
+    /// Sets the `RADIUS/DTLS` session idle timeout (default `300s`; RFC 7360
+    /// section 5.1.1 recommends `60s` to `600s`).
+    ///
+    /// Updated only when a valid DTLS record is decrypted.
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn dtls_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.dtls_config.idle_timeout = timeout;
+        self
+    }
+
+    /// Sets the cap on concurrent in-flight RADIUS packets per established
+    /// `RADIUS/DTLS` session, from `1` to `256` (default `8`).
+    ///
+    /// Excess packets on that session are dropped without closing the DTLS
+    /// session.
+    #[cfg(feature = "dtls")]
+    #[must_use]
+    pub fn max_in_flight_dtls_per_session(mut self, limit: usize) -> Self {
+        self.dtls_config.max_in_flight_per_session = limit;
+        self
+    }
+
     /// Builds the [`Server`].
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::InvalidInput`] if the client store or handler
-    /// was not set, a concurrency limit is invalid, or the enabled reply
-    /// cache cannot accommodate one maximum-sized reply.
+    /// was not set, a limit or timeout is invalid, a DTLS listener has a
+    /// client context, or the enabled reply cache cannot accommodate one
+    /// maximum-sized reply.
     pub fn build(self) -> io::Result<Server<S, H>> {
         let store = self
             .store
@@ -588,6 +654,20 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
                 "max_in_flight_radsec_per_connection must be between 1 and 256",
             ));
         }
+        #[cfg(feature = "dtls")]
+        {
+            if self
+                .dtls_binds
+                .iter()
+                .any(|(_, context, _)| !context.requires_client_certificate())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "DTLS listeners require a server context",
+                ));
+            }
+            self.dtls_config.validate()?;
+        }
         if !self.dedup_ttl.is_zero() && self.dedup_cache_bytes < MAX_REPLY_COST {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -601,14 +681,24 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
             udp_binds: self.udp_binds,
             #[cfg(feature = "radsec")]
             radsec_binds: self.radsec_binds,
+            #[cfg(feature = "dtls")]
+            dtls_binds: self.dtls_binds,
             #[cfg(feature = "radsec")]
-            connections: Arc::new(ConnectionRegistry::default()),
+            connections: Arc::new(ConnectionRegistry::new(
+                crate::obs::metrics::RADSEC_ACTIVE_CONNECTIONS,
+            )),
+            #[cfg(feature = "dtls")]
+            dtls_sessions: Arc::new(ConnectionRegistry::new(
+                crate::obs::metrics::DTLS_ACTIVE_SESSIONS,
+            )),
             dedup_ttl: self.dedup_ttl,
             dedup_cache_bytes: self.dedup_cache_bytes,
             max_in_flight_udp: self.max_in_flight_udp,
             max_pending_udp_lookups: self.max_pending_udp_lookups,
             #[cfg(feature = "radsec")]
             max_in_flight_radsec_per_connection: self.max_in_flight_radsec_per_connection,
+            #[cfg(feature = "dtls")]
+            dtls_config: self.dtls_config,
             status_policy: Arc::new(self.status_policy),
             shutdown_tx,
             shutdown_rx,
@@ -731,5 +821,113 @@ mod tests {
         tokio::task::yield_now().await;
         shutdown.shutdown();
         task.await.unwrap().unwrap();
+    }
+
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn build_rejects_dtls_client_context() {
+        let pki = crate::crypto::tls::test_client::build_pki();
+        let context =
+            DtlsContext::client(&pki.client_chain_pem, &pki.client_key_pem, &pki.ca_pem).unwrap();
+        let result = Server::builder()
+            .clients(StaticClients::builder().build())
+            .handler(AcceptAll)
+            .listen_dtls("127.0.0.1:0".parse().unwrap(), context)
+            .build();
+        assert!(matches!(result, Err(err) if err.kind() == io::ErrorKind::InvalidInput));
+    }
+
+    #[cfg(feature = "dtls")]
+    #[test]
+    fn build_validates_dtls_limits() {
+        let builder = || {
+            Server::builder()
+                .clients(StaticClients::builder().build())
+                .handler(AcceptAll)
+        };
+        assert!(builder().max_dtls_sessions(0).build().is_err());
+        assert!(builder().max_pending_dtls_handshakes(0).build().is_err());
+        assert!(builder()
+            .dtls_handshake_timeout(Duration::ZERO)
+            .build()
+            .is_err());
+        assert!(builder().dtls_idle_timeout(Duration::ZERO).build().is_err());
+        assert!(builder().max_in_flight_dtls_per_session(0).build().is_err());
+        assert!(builder()
+            .max_in_flight_dtls_per_session(257)
+            .build()
+            .is_err());
+        assert!(builder()
+            .max_dtls_sessions(64)
+            .max_pending_dtls_handshakes(16)
+            .dtls_handshake_timeout(Duration::from_secs(10))
+            .dtls_idle_timeout(Duration::from_secs(120))
+            .max_in_flight_dtls_per_session(16)
+            .build()
+            .is_ok());
+    }
+
+    #[cfg(all(feature = "dtls", feature = "client"))]
+    #[tokio::test(flavor = "current_thread")]
+    async fn server_listen_dtls_and_dtls_client_roundtrip_and_revocation() {
+        use crate::client::{ClientConfig, ClientError, DtlsClient, Request as ClientRequest};
+        use crate::crypto::tls::test_client::build_pki;
+
+        let pki = build_pki();
+        let server_ctx =
+            DtlsContext::server(&pki.server_chain_pem, &pki.server_key_pem, &pki.ca_pem).unwrap();
+        let client_ctx =
+            DtlsContext::client(&pki.client_chain_pem, &pki.client_key_pem, &pki.ca_pem).unwrap();
+
+        let probe = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let listen_addr = probe.local_addr().unwrap();
+        drop(probe);
+
+        let nas = Arc::new(Client::new(b"radius/dtls".as_slice()));
+        let nas_id = nas.id();
+        let store = StaticClients::builder()
+            .add(IpCidr::host(Ipv4Addr::LOCALHOST.into()), nas)
+            .build();
+
+        let server = Server::builder()
+            .clients(store)
+            .handler(AcceptAll)
+            .listen_dtls(listen_addr, server_ctx)
+            .build()
+            .unwrap();
+        let shutdown = server.shutdown_handle();
+        let revoker = server.dtls_revoker();
+        let server_task = tokio::spawn(server.run());
+        tokio::task::yield_now().await;
+
+        let client = DtlsClient::connect(
+            listen_addr,
+            &client_ctx,
+            "radsec.test",
+            ClientConfig {
+                initial_timeout: Duration::from_secs(1),
+                connect_timeout: Duration::from_secs(2),
+                ..ClientConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut req = ClientRequest::access();
+        req.add_attribute(1, b"alice").unwrap();
+        req.user_password(b"s3cr3t").unwrap();
+        let resp = client.send(req).await.unwrap();
+        assert_eq!(resp.code(), Code::ACCESS_ACCEPT);
+
+        // Revoking the client tears down the active DTLS session.
+        assert_eq!(revoker.revoke(nas_id), 1);
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            client.send(ClientRequest::access()).await,
+            Err(ClientError::Closed | ClientError::Timeout)
+        ));
+
+        shutdown.shutdown();
+        server_task.await.unwrap().unwrap();
     }
 }

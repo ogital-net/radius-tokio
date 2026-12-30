@@ -61,11 +61,9 @@
 
 #![allow(clippy::doc_markdown, clippy::too_many_lines)]
 
-use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -82,10 +80,11 @@ use crate::tls::HandshakeState;
 use crate::tls::{TlsConnection, TlsContext};
 use crate::transport::tls::{tls_to_io, AsyncTls, FrameReader};
 
-use super::client::{Client, ClientId};
+use super::client::Client;
 use super::dedup::DedupCache;
 use super::handler::Handler;
 use super::pipeline::{self, Dispatched, Validated};
+use super::registry::ConnectionRegistry;
 use super::role::ListenerRole;
 use super::store::ClientStore;
 
@@ -148,134 +147,6 @@ fn apply_keepalive(stream: &TcpStream) {
         {
             debug!(event = "radsec_keepalive_failed", error = ?_e);
         }
-    }
-}
-
-/// Tracks every active RadSec connection so the server can close
-/// them (e.g. on client revocation) without waiting for the peer to
-/// disconnect.
-///
-/// Linear-scan over an in-process `HashMap` is fine: NAS counts are
-/// bounded by deployment fan-in, and the map is only mutated on
-/// connection accept / drop / revocation. Lookups are not on the
-/// hot path.
-#[derive(Default)]
-pub(crate) struct ConnectionRegistry {
-    inner: Mutex<HashMap<u64, ConnEntry>>,
-    next: AtomicU64,
-}
-
-impl std::fmt::Debug for ConnectionRegistry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let active = self
-            .inner
-            .lock()
-            .expect("ConnectionRegistry mutex poisoned")
-            .len();
-        f.debug_struct("ConnectionRegistry")
-            .field("active", &active)
-            .finish_non_exhaustive()
-    }
-}
-
-struct ConnEntry {
-    client_id: ClientId,
-    closer: oneshot::Sender<()>,
-}
-
-/// RAII guard returned by [`ConnectionRegistry::register`]. Removes
-/// the connection's entry on drop so a normally-exiting task does
-/// not leak its slot in the registry.
-struct ConnGuard {
-    registry: Arc<ConnectionRegistry>,
-    conn_id: u64,
-}
-
-impl Drop for ConnGuard {
-    fn drop(&mut self) {
-        let mut map = self
-            .registry
-            .inner
-            .lock()
-            .expect("ConnectionRegistry mutex poisoned");
-        map.remove(&self.conn_id);
-        #[cfg(feature = "metrics")]
-        {
-            #[allow(clippy::cast_precision_loss)]
-            let len = map.len() as f64;
-            gauge!(metrics::RADSEC_ACTIVE_CONNECTIONS, len);
-        }
-    }
-}
-
-impl ConnectionRegistry {
-    /// Register a freshly-authorized connection. The returned
-    /// receiver fires when [`Self::close_for`] targets this
-    /// connection's client_id.
-    fn register(self: &Arc<Self>, client_id: ClientId) -> (ConnGuard, oneshot::Receiver<()>) {
-        let conn_id = self.next.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut map = self
-                .inner
-                .lock()
-                .expect("ConnectionRegistry mutex poisoned");
-            map.insert(
-                conn_id,
-                ConnEntry {
-                    client_id,
-                    closer: tx,
-                },
-            );
-            #[cfg(feature = "metrics")]
-            {
-                #[allow(clippy::cast_precision_loss)]
-                let len = map.len() as f64;
-                gauge!(metrics::RADSEC_ACTIVE_CONNECTIONS, len);
-            }
-        }
-        (
-            ConnGuard {
-                registry: Arc::clone(self),
-                conn_id,
-            },
-            rx,
-        )
-    }
-
-    /// Signal every active connection bound to `client_id` to drain
-    /// and exit. Returns the number of connections matched.
-    pub(crate) fn close_for(&self, client_id: ClientId) -> usize {
-        let taken: Vec<ConnEntry> = {
-            let mut guard = self
-                .inner
-                .lock()
-                .expect("ConnectionRegistry mutex poisoned");
-            let mut keep = HashMap::new();
-            let mut taken = Vec::new();
-            for (cid, entry) in guard.drain() {
-                if entry.client_id == client_id {
-                    taken.push(entry);
-                } else {
-                    keep.insert(cid, entry);
-                }
-            }
-            *guard = keep;
-            #[cfg(feature = "metrics")]
-            {
-                #[allow(clippy::cast_precision_loss)]
-                let len = guard.len() as f64;
-                gauge!(metrics::RADSEC_ACTIVE_CONNECTIONS, len);
-            }
-            taken
-        };
-        let n = taken.len();
-        for entry in taken {
-            // Receiver may have already been dropped if the task
-            // exited concurrently; ignore the error.
-            let _ = entry.closer.send(());
-        }
-        n
     }
 }
 
@@ -927,6 +798,7 @@ mod tests {
     use crate::server::store::{IpCidr, StaticClients};
     use crate::server::Server;
     use std::net::Ipv4Addr;
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::Duration as StdDuration;
 
@@ -1102,7 +974,9 @@ mod tests {
             Arc::new(store),
             Arc::clone(&handler),
             Arc::new(DedupCache::new(Duration::from_secs(30))),
-            Arc::new(ConnectionRegistry::default()),
+            Arc::new(ConnectionRegistry::new(
+                crate::obs::metrics::RADSEC_ACTIVE_CONNECTIONS,
+            )),
             ListenerRole::Any,
             Arc::new(crate::server::StatusServerPolicy::Enabled),
             3,
@@ -1230,7 +1104,7 @@ mod tests {
 
         // The library's default `admit_radsec` denies every peer
         // (deliberately conservative deny forces consumers to think
-        // about DoS exposure). The test deals with a loopback
+        // about DoS exposure). The test pairs that with a loopback
         // mTLS handshake against an ephemeral CA, so admitting
         // every source is fine.
         fn admit_radsec(&self, _src: SocketAddr) -> impl std::future::Future<Output = bool> + Send {

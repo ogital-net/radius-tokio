@@ -531,8 +531,11 @@ pub trait Handler: Send + Sync + 'static {
     ///   handlers complete, so they may not follow request order. When the
     ///   limit is reached, the connection stops reading more frames until a
     ///   handler completes.
+    /// - **DTLS**: handlers run concurrently up to the session limit. Excess
+    ///   packets are dropped. Graceful server shutdown drains active handlers;
+    ///   closing or revoking a session cancels its remaining handlers.
     ///
-    /// In either case the returned future must be `Send`. Offload CPU-bound
+    /// The returned future must be `Send`. Offload CPU-bound
     /// or blocking work with [`tokio::task::spawn_blocking`].
     fn handle(&self, request: Request<'_>) -> impl Future<Output = HandlerResult> + Send;
 }

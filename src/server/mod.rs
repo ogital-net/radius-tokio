@@ -1,15 +1,19 @@
 //! Server runtime: client identification, request dispatch, and the
-//! UDP / `RadSec` transports.
+//! UDP, `RadSec`, and `RADIUS/DTLS` transports.
 
 pub mod accounting;
 pub mod cache;
 pub mod client;
 pub mod coa;
 mod dedup;
+#[cfg(feature = "dtls")]
+mod dtls;
 pub mod handler;
 mod pipeline;
 #[cfg(feature = "radsec")]
 mod radsec;
+#[cfg(any(feature = "radsec", feature = "dtls"))]
+pub(crate) mod registry;
 pub mod role;
 pub mod router;
 mod runtime;
@@ -32,5 +36,7 @@ pub use status::{
 };
 pub use store::{CidrError, ClientStore, IpCidr, StaticClients, StaticClientsBuilder};
 
+#[cfg(feature = "dtls")]
+pub use runtime::DtlsRevoker;
 #[cfg(feature = "radsec")]
 pub use runtime::RadSecRevoker;

@@ -1,16 +1,13 @@
 //! Per-listener role tag.
 //!
-//! Every UDP and `RadSec` bind point on a [`Server`](super::Server)
+//! Every UDP, `RadSec`, and DTLS bind point on a [`Server`](super::Server)
 //! carries a [`ListenerRole`]. The role has two jobs:
 //!
-//! 1. **Admission filter.** [`ListenerRole::accepts`] is consulted
-//!    immediately after the header parse and decides whether the
-//!    inbound code is legal on this listener. Mismatched codes are
-//!    dropped (UDP) or close the session (`RadSec`) before any
-//!    cryptographic work - matches the per-socket type filter every
-//!    production RADIUS server applies (FreeRADIUS' `Invalid packet
-//!    code N sent to socket type auth`, `radsecproxy`'s separate
-//!    `listenUDP` / `listenAccountingUDP` accept paths).
+//! 1. **Admission filter.** [`ListenerRole::accepts`] decides whether
+//!    the inbound code is legal on this listener. Mismatched codes are
+//!    dropped on UDP and close the connection on `RadSec`. DTLS drops
+//!    unexpected but valid packets without closing the session (RFC 7360
+//!    section 5.1.1).
 //! 2. **Status-Server reply code.** [`ListenerRole::status_reply_code`]
 //!    tells the built-in [`status`](super::status) responder which
 //!    code to return for an RFC 5997 probe.
@@ -39,8 +36,8 @@ pub enum ListenerRole {
     Acct,
     /// Multiplexed listener: accepts every request code the library
     /// knows how to dispatch. Default for
-    /// `ServerBuilder::listen_radsec` (with the `radsec` feature),
-    /// which runs a single TLS connection on port 2083 carrying
+    /// `ServerBuilder::listen_radsec` and `ServerBuilder::listen_dtls`,
+    /// which use a single connection or session on port 2083 carrying
     /// auth, accounting, and CoA traffic interleaved - matches the
     /// `radsecproxy` and FreeRADIUS `proto_radius_tcp` posture.
     /// Status-Server probes are answered with `Access-Accept` (the
@@ -62,8 +59,8 @@ impl ListenerRole {
 
     /// Returns `true` if `code` is permitted on a listener with this role.
     ///
-    /// Applied immediately after header parse so mismatched packets are
-    /// dropped before authenticator validation, dedup, or handler dispatch.
+    /// Applied before deduplication and handler dispatch. DTLS validates
+    /// authenticators even when a packet is unexpected on this listener.
     ///
     /// `Status-Server` (RFC 5997, code 12) is accepted on every role.
     ///

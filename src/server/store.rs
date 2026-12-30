@@ -86,6 +86,45 @@ pub trait ClientStore: Send + Sync + 'static {
         let _ = (src, peer);
         async { None }
     }
+
+    /// Performs pre-handshake admission for a `RADIUS/DTLS` (RFC 7360)
+    /// session.
+    ///
+    /// Called on the listener's receive loop when an initial DTLS
+    /// `ClientHello` arrives from an unknown 4-tuple, before allocating
+    /// `SSL` state or spawning a session task. Returning `false` drops the
+    /// datagram without allocating; returning `true` allows the mTLS
+    /// handshake to proceed, with final authorization in
+    /// [`Self::lookup_dtls_by_cert`].
+    ///
+    /// The default implementation returns `false` (denies every peer).
+    /// [`StaticClients`] admits any source IP matching a configured CIDR
+    /// entry.
+    #[cfg(feature = "dtls")]
+    fn admit_dtls(&self, src: SocketAddr) -> impl Future<Output = bool> + Send {
+        let _ = src;
+        async { false }
+    }
+
+    /// Authorizes a `RADIUS/DTLS` session after a successful mTLS
+    /// handshake.
+    ///
+    /// Called with the peer's source address and validated leaf
+    /// certificate. Returning `None` sends `close_notify` and deletes the
+    /// session before any RADIUS packets are processed. Configure the
+    /// returned [`Client`] with the RFC 7360 section 2.1 fixed secret
+    /// `b"radius/dtls"` unless interoperating with a peer that overrides
+    /// it. The default implementation rejects every peer.
+    /// [`StaticClients`] resolves by source IP.
+    #[cfg(feature = "dtls")]
+    fn lookup_dtls_by_cert(
+        &self,
+        src: SocketAddr,
+        peer: &crate::tls::PeerCertificate,
+    ) -> impl Future<Output = Option<Arc<Client>>> + Send {
+        let _ = (src, peer);
+        async { None }
+    }
 }
 
 /// IPv4-or-IPv6 CIDR prefix used by [`StaticClients`].
@@ -266,6 +305,24 @@ impl ClientStore for StaticClients {
         _peer: &crate::tls::PeerCertificate,
     ) -> impl Future<Output = Option<Arc<Client>>> + Send {
         // Same key as the UDP path.
+        self.lookup_udp(src)
+    }
+
+    /// Admits a `RADIUS/DTLS` peer if its source IP matches a configured
+    /// CIDR entry.
+    #[cfg(feature = "dtls")]
+    fn admit_dtls(&self, src: SocketAddr) -> impl Future<Output = bool> + Send {
+        std::future::ready(self.find(src.ip()).is_some())
+    }
+
+    /// Resolves the post-handshake DTLS client by source IP, ignoring
+    /// certificate content beyond DTLS chain validation.
+    #[cfg(feature = "dtls")]
+    fn lookup_dtls_by_cert(
+        &self,
+        src: SocketAddr,
+        _peer: &crate::tls::PeerCertificate,
+    ) -> impl Future<Output = Option<Arc<Client>>> + Send {
         self.lookup_udp(src)
     }
 }

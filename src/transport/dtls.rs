@@ -175,6 +175,11 @@ impl AsyncDtls {
         let _ = timeout(Duration::from_secs(1), self.flush_dtls_output()).await;
         Ok(())
     }
+
+    #[cfg(test)]
+    pub(crate) async fn send_raw(&self, bytes: &[u8]) -> io::Result<usize> {
+        self.socket.send(bytes).await
+    }
 }
 
 pub(crate) async fn sleep_optional(duration: Option<Duration>) {

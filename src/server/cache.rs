@@ -377,6 +377,24 @@ impl<S: ClientStore> ClientStore for CachedStore<S> {
     ) -> impl Future<Output = Option<Arc<Client>>> + Send {
         self.inner.lookup_radsec_by_cert(src, peer)
     }
+
+    /// `RADIUS/DTLS` admission runs once per DTLS session rather than per
+    /// RADIUS packet; forward straight through to the inner store.
+    #[cfg(feature = "dtls")]
+    fn admit_dtls(&self, src: SocketAddr) -> impl Future<Output = bool> + Send {
+        self.inner.admit_dtls(src)
+    }
+
+    /// Cert-keyed `RADIUS/DTLS` lookups are one-per-session; pass through
+    /// unchanged.
+    #[cfg(feature = "dtls")]
+    fn lookup_dtls_by_cert(
+        &self,
+        src: SocketAddr,
+        peer: &crate::tls::PeerCertificate,
+    ) -> impl Future<Output = Option<Arc<Client>>> + Send {
+        self.inner.lookup_dtls_by_cert(src, peer)
+    }
 }
 
 #[cfg(test)]

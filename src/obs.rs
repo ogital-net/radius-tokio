@@ -294,7 +294,7 @@ pub(crate) mod metrics {
     pub(crate) const SEND_ERRORS: &str = "radius_tokio.send_errors";
 
     /// Counter: built-in Status-Server replies emitted (RFC 5997).
-    /// Tag `transport` is `udp` or `radsec`.
+    /// Tag `transport` is `udp`, `radsec`, or `dtls`.
     pub(crate) const STATUS_SERVER_REPLIES: &str = "radius_tokio.status_server_replies";
 
     /// Counter: `RadSec` connections rejected by the pre-handshake
@@ -321,6 +321,26 @@ pub(crate) mod metrics {
     /// [`Server::close_connections_for`](crate::server::Server::close_connections_for).
     pub(crate) const RADSEC_REVOCATIONS_APPLIED: &str = "radius_tokio.radsec_revocations_applied";
 
+    /// Counter: `RADIUS/DTLS` sessions rejected by the pre-handshake
+    /// admission gate ([`ClientStore::admit_dtls`]).
+    ///
+    /// [`ClientStore::admit_dtls`]: crate::server::ClientStore::admit_dtls
+    pub(crate) const DTLS_ADMIT_REJECTS: &str = "radius_tokio.dtls_admit_rejects";
+
+    /// Counter: `RADIUS/DTLS` mTLS handshakes that failed or timed out.
+    pub(crate) const DTLS_HANDSHAKE_FAILURES: &str = "radius_tokio.dtls_handshake_failures";
+
+    /// Counter: post-handshake `RADIUS/DTLS` cert-to-client lookups that
+    /// failed. Tag `reason` is `missing` or `unknown_cert`.
+    pub(crate) const DTLS_CERT_LOOKUP_FAILURES: &str = "radius_tokio.dtls_cert_lookup_failures";
+
+    /// Counter: `RADIUS/DTLS` sessions that completed the handshake and
+    /// entered the record loop.
+    pub(crate) const DTLS_SESSIONS: &str = "radius_tokio.dtls_sessions";
+
+    /// Counter: live `RADIUS/DTLS` sessions torn down by revocation.
+    pub(crate) const DTLS_REVOCATIONS_APPLIED: &str = "radius_tokio.dtls_revocations_applied";
+
     /// Histogram: wall-clock seconds spent inside the consumer
     /// handler, sampled per dispatched request.
     pub(crate) const HANDLER_DURATION_SECONDS: &str = "radius_tokio.handler_duration_seconds";
@@ -345,11 +365,15 @@ pub(crate) mod metrics {
     // ---- Gauges (lifecycle / cache occupancy) -----------------------
 
     /// Gauge: number of `RadSec` connections currently held in the
-    /// per-server [`ConnectionRegistry`](crate::server::radsec).
+    /// per-server [`ConnectionRegistry`](crate::server::registry).
     /// Updated on every connection accept and drop. A monotonically
     /// rising value is a leak; a sustained ceiling indicates a NAS
     /// holding connections open without traffic.
     pub(crate) const RADSEC_ACTIVE_CONNECTIONS: &str = "radius_tokio.radsec_active_connections";
+
+    /// Gauge: number of established `RADIUS/DTLS` sessions currently
+    /// held in the per-server [`ConnectionRegistry`](crate::server::registry).
+    pub(crate) const DTLS_ACTIVE_SESSIONS: &str = "radius_tokio.dtls_active_sessions";
 
     /// Gauge: entries in a dedup / retransmit cache shard, updated
     /// after inserts and expiry batches, including idle sweeps.

@@ -51,6 +51,9 @@ pub enum StatusTransport {
     Udp,
     /// `RadSec` (RFC 6614 section 2.6).
     Radsec,
+    /// `RADIUS/DTLS` (RFC 7360).
+    #[cfg(feature = "dtls")]
+    Dtls,
 }
 
 /// Server-wide policy for handling inbound Status-Server packets.
