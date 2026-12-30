@@ -78,34 +78,15 @@ jobs:
             echo "extra=" >> "$GITHUB_OUTPUT"
           fi
 
-      # Publish in dependency order. Each `cargo publish` waits for the
-      # newly-uploaded version to appear on the sparse index before
-      # returning, so downstream crates in the chain can resolve it.
-      #
-      # Order:
-      #   1. radius-tokio-dict-codegen   (no internal deps)
-      #   2. radius-tokio-dict           (build-dep on codegen)
-      #   3. radius-tokio                (dep on dict)
-      #   4. radius-tokio-eap            (dep on radius-tokio)
-      # - name: Publish radius-tokio-dict-codegen
-      #  env:
-      #    CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      #  run: cargo publish -p radius-tokio-dict-codegen --locked ${{ steps.flags.outputs.extra }}
-
-      - name: Publish radius-tokio-dict
+      # Package and verify every workspace member before uploading in
+      # dependency order (dict-codegen -> dict -> radius-tokio -> eap).
+      # Cargo resolves intra-workspace dependencies against the local
+      # packages during verification, so --dry-run works on version
+      # bumps and a downstream failure aborts before any crate uploads.
+      - name: Publish workspace
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p radius-tokio-dict --locked ${{ steps.flags.outputs.extra }}
-
-      - name: Publish radius-tokio
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p radius-tokio --locked ${{ steps.flags.outputs.extra }}
-
-      - name: Publish radius-tokio-eap
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p radius-tokio-eap --locked ${{ steps.flags.outputs.extra }}
+        run: cargo publish --workspace --locked ${{ steps.flags.outputs.extra }}
 
   # Create a GitHub Release pointing at the tag so changelog / artifacts
   # have a home. Skipped on workflow_dispatch (dry-runs don't get one).

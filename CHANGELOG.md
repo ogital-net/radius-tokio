@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - `ServerBuilder::dedup_cache_bytes`, `max_pending_udp_lookups`, and

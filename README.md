@@ -38,7 +38,7 @@ EAP-TLS, EAP-MD5, and bare EAP-MSCHAPv2.
 
 ## Status
 
-`0.1`. The wire codec, deduplication pipeline, UDP and RadSec listeners,
+`0.2`. The wire codec, deduplication pipeline, UDP and RadSec listeners,
 UDP and RadSec clients, CoA originator, Status-Server responder, and EAP
 method drivers are implemented. Breaking API changes may occur before
 `1.0`.
@@ -70,7 +70,7 @@ method drivers are implemented. Breaking API changes may occur before
 Server support remains enabled by default. Client-only consumers use:
 
 ```toml
-radius-tokio = { version = "0.1", default-features = false, features = ["client", "radsec", "dict-rfc", "fast-md5"] }
+radius-tokio = { version = "0.2", default-features = false, features = ["client", "radsec", "dict-rfc", "fast-md5"] }
 ```
 
 ### Client

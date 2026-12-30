@@ -492,9 +492,9 @@ checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
 name = "metrics"
-version = "0.24.5"
+version = "0.24.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff56c2e7dce6bd462e3b8919986a617027481b1dcc703175b58cf9dd98a2f071"
+checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
 dependencies = [
  "portable-atomic",
  "rapidhash",
@@ -649,7 +649,7 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "radius-tokio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arc-swap",
  "aws-lc-sys",
@@ -667,18 +667,18 @@ dependencies = [
 
 [[package]]
 name = "radius-tokio-dict"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "radius-tokio-dict-codegen",
 ]
 
 [[package]]
 name = "radius-tokio-dict-codegen"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "radius-tokio-eap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "metrics",
  "radius-tokio",

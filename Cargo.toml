@@ -12,7 +12,7 @@ resolver = "2"
 # published crate. Per-crate fields (name, description, keywords,
 # categories) stay in each member's `[package]` block.
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.83"
 license = "BSD-2-Clause"
@@ -25,9 +25,9 @@ repository = "https://github.com/ogital-net/radius-tokio"
 # version bump only touches `workspace.package.version` plus the
 # three internal entries below.
 [workspace.dependencies]
-radius-tokio = { path = ".", version = "0.1.0" }
-radius-tokio-dict = { path = "crates/radius-tokio-dict", version = "0.1.0" }
-radius-tokio-dict-codegen = { path = "crates/radius-tokio-dict-codegen", version = "0.1.0" }
+radius-tokio = { path = ".", version = "0.2.0" }
+radius-tokio-dict = { path = "crates/radius-tokio-dict", version = "0.2.0" }
+radius-tokio-dict-codegen = { path = "crates/radius-tokio-dict-codegen", version = "0.2.0" }
 # Tokio: `default-features = false` is set workspace-wide because
 # tokio's `default` feature set is empty in 1.x - carrying it through
 # would only force every member that wants to override (e.g. the EAP
