@@ -12,7 +12,7 @@
 //!   between `wpa_supplicant` and our in-process `TlsConnection`,
 //!   carried over EAP-Message fragments inside RADIUS.
 //! * After phase-1 completes, the inner EAP-MSCHAPv2 exchange
-//!   (Identity → Challenge → Response → Success) runs inside the
+//!   (Identity -> Challenge -> Response -> Success) runs inside the
 //!   tunnel.
 //! * The final `Access-Accept` carries `MS-MPPE-Send-Key` /
 //!   `MS-MPPE-Recv-Key` derived from the PEAP keying-material
@@ -95,7 +95,7 @@ async fn eapol_test_peap_mschapv2_succeeds() {
 
     let pki = build_pki();
 
-    // Server-only TLS context — PEAP doesn't request a client
+    // Server-only TLS context - PEAP doesn't request a client
     // certificate; the inner MSCHAPv2 exchange authenticates the
     // peer.
     let tls_ctx =
@@ -140,7 +140,7 @@ async fn eapol_test_peap_mschapv2_succeeds() {
         let mut f = std::fs::File::create(&conf_path).expect("write conf");
         // 802.1X / PEAP, phase2 MSCHAPv2. `anonymous` outer
         // identity hides the real username from on-path observers
-        // before TLS comes up — the inner exchange uses the real
+        // before TLS comes up - the inner exchange uses the real
         // `identity`.
         writeln!(
             f,

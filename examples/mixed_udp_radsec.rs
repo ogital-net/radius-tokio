@@ -17,10 +17,10 @@
 //! [`ClientStore`](radius_tokio::server::ClientStore). The store is
 //! consulted differently per transport:
 //!
-//! * **UDP** \u2014 [`ClientStore::lookup_udp`](
+//! * **UDP** - [`ClientStore::lookup_udp`](
 //!   radius_tokio::server::ClientStore::lookup_udp) is called once
 //!   per inbound packet, before any cryptographic work.
-//! * **RadSec (cert-keyed, the default)** \u2014
+//! * **RadSec (cert-keyed, the default)** -
 //!   [`ClientStore::lookup_radsec_by_cert`](
 //!   radius_tokio::server::ClientStore::lookup_radsec_by_cert) is
 //!   called from the TLS verify callback once the peer presents a
@@ -30,9 +30,9 @@
 //!
 //! For brevity this example reads three PEM blobs from disk:
 //!
-//! * `server.pem` \u2014 the server's RadSec certificate chain.
-//! * `server.key` \u2014 the matching private key.
-//! * `clients-ca.pem` \u2014 the CA that issued every authorised
+//! * `server.pem` - the server's RadSec certificate chain.
+//! * `server.key` - the matching private key.
+//! * `clients-ca.pem` - the CA that issued every authorized
 //!   RadSec client cert.
 //!
 //! In a real deployment the consumer supplies these from whatever
@@ -43,12 +43,12 @@
 //!
 //! `MixedStore` is the smallest interesting `ClientStore`: a static
 //! IP map for UDP, and a name-keyed map for RadSec. Per RFC 6614
-//! §2.3 every RadSec leaf carries a `dNSName` SAN identifying the
-//! peer, and per RFC 6125 §6.4.4 the Common Name is deprecated for
-//! identity matching — so we delegate matching to
+//! section 2.3 every RadSec leaf carries a `dNSName` SAN identifying the
+//! peer, and per RFC 6125 section 6.4.4 the Common Name is deprecated for
+//! identity matching - so we delegate matching to
 //! [`PeerCertificate::matches_hostname`], which prefers SAN
 //! `dNSName` (and `iPAddress` for IP-literal expectations), supports
-//! RFC 6125 §6.4.3 leftmost-label wildcards, and never falls back
+//! RFC 6125 section 6.4.3 leftmost-label wildcards, and never falls back
 //! to CN here (`allow_common_name = false`). A real deployment
 //! would back this with whatever identity database it already runs
 //! (see `examples/sqlite_clients.rs` for a backend pattern).
@@ -66,7 +66,7 @@ use radius_tokio::server::{
 use radius_tokio::tls::{PeerCertificate, TlsContext};
 use radius_tokio::Code;
 
-// ─── handler ──────────────────────────────────────────────────────
+// --- handler ------------------------------------------------------
 
 struct AcceptAll;
 
@@ -87,11 +87,11 @@ impl Handler for AcceptAll {
     }
 }
 
-// ─── store ────────────────────────────────────────────────────────
+// --- store --------------------------------------------------------
 
 /// Small union store: delegate UDP lookups to a [`StaticClients`]
 /// table, and resolve RadSec peers by hostname against their leaf
-/// cert (RFC 6614 §2.3 / RFC 6125 §6.4.3 / §6.4.4).
+/// cert (RFC 6614 section 2.3 / RFC 6125 section 6.4.3 / section 6.4.4).
 struct MixedStore {
     udp: StaticClients,
     radsec_clients_by_name: HashMap<String, Arc<Client>>,
@@ -107,7 +107,7 @@ impl ClientStore for MixedStore {
     // hostname-based `lookup_radsec_by_cert` below provide the
     // real authorization. Production deployments should narrow
     // this to a CIDR allow-list or wire it to a per-IP rate
-    // limiter — the default returns `false` precisely so consumers
+    // limiter - the default returns `false` precisely so consumers
     // are forced to make this call deliberately.
     fn admit_radsec(&self, _src: SocketAddr) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
@@ -120,10 +120,10 @@ impl ClientStore for MixedStore {
     ) -> impl Future<Output = Option<Arc<Client>>> + Send {
         // Walk the registry and ask the peer cert if it matches
         // each registered hostname. `matches_hostname` implements
-        // RFC 6125 §6.4.3 (SAN dNSName preferred, leftmost-label
+        // RFC 6125 section 6.4.3 (SAN dNSName preferred, leftmost-label
         // wildcards, IP-literal expectations matched against
         // iPAddress SANs) and we pass `allow_common_name = false`
-        // because RFC 6125 §6.4.4 deprecates CN matching and
+        // because RFC 6125 section 6.4.4 deprecates CN matching and
         // RadSec leaves are required to carry a SAN anyway.
         let hit = self
             .radsec_clients_by_name
@@ -134,7 +134,7 @@ impl ClientStore for MixedStore {
     }
 }
 
-// ─── main ─────────────────────────────────────────────────────────
+// --- main ---------------------------------------------------------
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -156,7 +156,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // RadSec table: two known peers, keyed by the hostname their
     // cert presents (matched against the leaf's SAN dNSName via
-    // `PeerCertificate::matches_hostname`). RFC 6614 §2.3 specifies
+    // `PeerCertificate::matches_hostname`). RFC 6614 section 2.3 specifies
     // the fixed packet secret `"radsec"` for RADIUS-over-TLS peers
     // (which `radius_tokio::client::RadsecClient` and standard
     // proxies such as `radsecproxy` use by default).

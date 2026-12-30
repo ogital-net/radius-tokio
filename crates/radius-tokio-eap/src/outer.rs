@@ -12,13 +12,13 @@
 //! Most credential stores only need the username and can ignore
 //! the outer view. Stores that want to make policy decisions
 //! based on NAS-side metadata (`NAS-IP-Address`,
-//! `Called-Station-Id`, vendor attributes, …) bring the
+//! `Called-Station-Id`, vendor attributes, ...) bring the
 //! [`AttributesView`] trait into
 //! scope, which is implemented for both [`Outer`] and
 //! [`radius_tokio::server::Request`].
 //!
 //! The slice is borrowed straight from the inbound RADIUS
-//! request — no allocations, no stashing.
+//! request - no allocations, no stashing.
 
 use radius_tokio::AttributesView;
 
@@ -29,7 +29,7 @@ pub struct Outer<'a> {
 }
 
 impl<'a> Outer<'a> {
-    /// Wrap a raw attribute region.
+    /// Wraps a raw attribute region.
     #[must_use]
     pub fn new(attributes: &'a [u8]) -> Self {
         Self { attributes }

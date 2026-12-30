@@ -1,4 +1,4 @@
-//! Shared TLS-tunnel pipe for the TLS-tunnelled EAP methods.
+//! Shared TLS-tunnel pipe for the TLS-tunneled EAP methods.
 //!
 //! EAP-TLS, EAP-PEAP, and EAP-TTLS all wrap a single TLS session
 //! in the same [`crate::framing`] envelope and all do the same
@@ -17,7 +17,7 @@
 //! [`TlsTunnel`] owns exactly that state and exposes the small
 //! interface each driver needs; the per-method `step()` then
 //! reduces to the method-specific sequencing (Start frame, inner
-//! method dispatch, Result-TLV exchange, AVP parsing, …).
+//! method dispatch, Result-TLV exchange, AVP parsing, ...).
 
 use radius_tokio::tls::{HandshakeState, TlsConnection, TlsContext};
 
@@ -28,17 +28,17 @@ use crate::Error;
 ///
 /// Sized to comfortably fit in a single RADIUS Access-Challenge:
 /// the EAP-Request header is 5 bytes, the TLS-EAP frame header is
-/// 1–5 bytes, leaving ~1014 bytes of TLS payload — well under the
+/// 1-5 bytes, leaving ~1014 bytes of TLS payload - well under the
 /// per-attribute 253-byte cap that `Reply::add_eap_message`
 /// fragments at, and within the common 1500-byte NAS MTU.
 pub const DEFAULT_FRAME_MTU: usize = 1020;
 
-/// MSK length in bytes (RFC 5247 §1.2).
+/// MSK length in bytes (RFC 5247 section 1.2).
 pub const MSK_LEN: usize = 64;
-/// EMSK length in bytes (RFC 5247 §1.2).
+/// EMSK length in bytes (RFC 5247 section 1.2).
 pub const EMSK_LEN: usize = 64;
 
-/// State and pipe shared by every TLS-tunnelled EAP driver.
+/// State and pipe shared by every TLS-tunneled EAP driver.
 pub(crate) struct TlsTunnel {
     tls: TlsConnection,
     reassembler: Reassembler,
@@ -78,7 +78,7 @@ impl TlsTunnel {
     ///
     /// # Panics
     ///
-    /// Panics if `mtu == 0` — fragmentation can't progress.
+    /// Panics if `mtu == 0` - fragmentation can't progress.
     pub fn set_frame_mtu(&mut self, mtu: usize) {
         assert!(mtu > 0, "frame_mtu must be positive");
         self.frame_mtu = mtu;
@@ -120,7 +120,7 @@ impl TlsTunnel {
     }
 
     /// Drive the handshake state machine. Returns `true` exactly
-    /// once — on the call that transitions to
+    /// once - on the call that transitions to
     /// [`HandshakeState::Established`].
     pub fn drive_handshake(&mut self) -> Result<bool, Error> {
         if self.handshake_done {
@@ -158,7 +158,7 @@ impl TlsTunnel {
     /// on the next [`Self::refill_pending_tx`].
     ///
     /// A zero-byte `SSL_write` (libssl asked for more network
-    /// input mid-write) surfaces as [`Error::Tls`] — it shouldn't
+    /// input mid-write) surfaces as [`Error::Tls`] - it shouldn't
     /// ever happen for the small inner-EAP / AVP frames we ship,
     /// and if it does the tunnel is wedged.
     pub fn write_app_data(&mut self, plaintext: &[u8]) -> Result<(), Error> {
@@ -178,7 +178,7 @@ impl TlsTunnel {
         Ok(())
     }
 
-    /// RFC 9190 §2.5 "commitment" record — write a single 0x00
+    /// RFC 9190 section 2.5 "commitment" record - write a single 0x00
     /// protected application-data byte. Caller should only invoke
     /// this on TLS 1.3 just after the handshake completes.
     pub fn write_tls13_commitment(&mut self) -> Result<(), Error> {
@@ -201,7 +201,7 @@ impl TlsTunnel {
     ///
     /// `pending_output` borrows directly from the BIO's internal
     /// buffer (no copy), and `consume_output` only runs once the
-    /// slice has been appended — NLL drops the borrow at the
+    /// slice has been appended - NLL drops the borrow at the
     /// `extend_from_slice` call, so the borrow checker is happy
     /// with the back-to-back access.
     pub fn refill_pending_tx(&mut self) -> Result<(), Error> {
@@ -231,7 +231,7 @@ impl TlsTunnel {
     /// ciphertext buffer, respecting [`Self::frame_mtu`].
     ///
     /// Sets L + Length on the first fragment of a multi-fragment
-    /// message (RFC 5216 §3.2) and M on every fragment except the
+    /// message (RFC 5216 section 3.2) and M on every fragment except the
     /// last.
     pub fn emit_next_outbound_fragment(&mut self) -> Vec<u8> {
         let total_remaining = self.pending_tx.len() - self.tx_offset;
@@ -261,7 +261,7 @@ impl TlsTunnel {
         out
     }
 
-    /// Export RFC 5705 / RFC 8446 §7.5 keying material from the
+    /// Export RFC 5705 / RFC 8446 section 7.5 keying material from the
     /// established TLS session.
     pub fn export_keying_material(
         &self,
@@ -275,7 +275,7 @@ impl TlsTunnel {
     }
 
     /// Export the conventional 64-byte MSK + 64-byte EMSK pair
-    /// (RFC 5247 §1.2) under `label` and an optional exporter context.
+    /// (RFC 5247 section 1.2) under `label` and an optional exporter context.
     pub fn export_msk_emsk(
         &self,
         label: &str,
@@ -290,14 +290,14 @@ impl TlsTunnel {
     }
 }
 
-/// Server-issued Start frame (RFC 5216 §3.2): a single Flags byte
-/// with the S bit set. Used identically by all three TLS-tunnelled
+/// Server-issued Start frame (RFC 5216 section 3.2): a single Flags byte
+/// with the S bit set. Used identically by all three TLS-tunneled
 /// methods to kick off the conversation.
 pub(crate) fn start_frame() -> Vec<u8> {
     vec![Flags::S]
 }
 
-/// Empty ACK frame (RFC 5216 §3.2): a single all-zero Flags byte.
+/// Empty ACK frame (RFC 5216 section 3.2): a single all-zero Flags byte.
 /// Sent when the server has nothing else to say but the peer is
 /// still mid-fragmentation.
 pub(crate) fn ack_frame() -> Vec<u8> {

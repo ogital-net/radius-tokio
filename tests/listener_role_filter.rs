@@ -5,7 +5,7 @@
 //! `listenAccountingUDP` accept paths, Microsoft NPS's separate
 //! 1812/1813 services) drops packets whose RADIUS code does not
 //! match the role of the listener that received them. This crate
-//! does the same — see [`radius_tokio::server::ListenerRole::accepts`].
+//! does the same - see [`radius_tokio::server::ListenerRole::accepts`].
 //!
 //! Asserts:
 //!

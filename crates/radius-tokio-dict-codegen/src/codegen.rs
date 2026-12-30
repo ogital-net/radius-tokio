@@ -10,16 +10,13 @@ use std::fmt::Write;
 
 use super::{Dictionary, Flags, Type};
 
-/// Render `dict` to a string suitable for `include!()` inside a
-/// dictionary-group submodule of `radius_tokio_dict`.
+/// Renders `dict` to a Rust source string suitable for `include!()` inside
+/// a dictionary-group submodule of `radius_tokio_dict`.
 ///
-/// The emitted source references `AttrInfo`, `AttrKind`, and
-/// `VendorInfo` from the enclosing `generated` module (imported by
-/// each per-group `use super::{...}` line in `generated.rs`), plus the
-/// codec wire-shape markers in `crate::typed`.
-///
-/// `module_label` is embedded in the file header comment for human
-/// orientation and has no semantic effect.
+/// The emitted source references `AttrInfo`, `AttrKind`, and `VendorInfo`
+/// from the enclosing `generated` module plus the wire-shape markers in
+/// `crate::typed`. `module_label` is embedded in the generated header
+/// comment and has no semantic effect.
 #[must_use]
 pub fn render(module_label: &str, dict: &Dictionary) -> String {
     let mut out = String::with_capacity(estimate_capacity(dict));
@@ -50,7 +47,7 @@ pub fn render(module_label: &str, dict: &Dictionary) -> String {
 /// e.g. `173.1`, `146.1`) become `TlvAttr<T>` (top-level parent) or
 /// `VsaTlvAttr<T>` (vendor parent). Deeper nesting and children of
 /// non-`tlv` parents (RFC 6929 `extended` / `long-extended`) are
-/// skipped — those framings need a separate API. Each emitted const
+/// skipped - those framings need a separate API. Each emitted const
 /// inherits its `T` from the dictionary's wire type via
 /// [`wire_marker`].
 fn write_attrs_module(out: &mut String, dict: &Dictionary) {
@@ -155,7 +152,7 @@ fn write_attrs_module(out: &mut String, dict: &Dictionary) {
                     .unwrap(),
                 }
             }
-            // Deeper nesting (3+ components) — RFC 6929 extended
+            // Deeper nesting (3+ components) - RFC 6929 extended
             // children. Out of scope for now.
             _ => {}
         }
@@ -171,12 +168,12 @@ fn write_attrs_module(out: &mut String, dict: &Dictionary) {
 /// Emit `pub const fn lookup(u8) -> Option<AttrInfo>`,
 /// `pub const fn lookup_vsa(u32, u8) -> Option<AttrInfo>`, and
 /// `pub const fn lookup_tlv(u8, u8) -> Option<AttrInfo>` inside the
-/// surrounding `pub mod attrs { … }`.
+/// surrounding `pub mod attrs { ... }`.
 ///
 /// `lookup` matches single-component, non-vendor attribute codes;
 /// `lookup_vsa` matches single-component vendor attributes keyed by
 /// `(pen, vendor-type)`; `lookup_tlv` matches two-component,
-/// non-vendor children keyed by `(parent, child)` — used by the
+/// non-vendor children keyed by `(parent, child)` - used by the
 /// dissector to recurse into RFC-namespace TLV containers. Deeper
 /// (3+ component) and vendor-side TLV children remain reachable via
 /// the typed `TlvAttr<T>` / `VsaTlvAttr<T>` consts above.
@@ -190,10 +187,10 @@ fn write_attr_lookups(out: &mut String, dict: &Dictionary) {
     // building the lookup map with `entry().or_insert(...)`, which
     // keeps the earliest occurrence in source order. The `BTreeMap`
     // then yields the surviving entries in ascending key order, so
-    // the generated `match` arms are sorted — both human-readable
+    // the generated `match` arms are sorted - both human-readable
     // and easier to diff across dictionary updates.
 
-    // ── top-level (non-vendor, single-component) ───────────────────
+    // -- top-level (non-vendor, single-component) -------------------
     let mut by_code: BTreeMap<u8, &super::Attribute> = BTreeMap::new();
     for a in &dict.attributes {
         if a.vendor.is_some() || a.oid.0.len() != 1 {
@@ -232,7 +229,7 @@ fn write_attr_lookups(out: &mut String, dict: &Dictionary) {
     writeln!(out, "        }}").unwrap();
     writeln!(out, "    }}").unwrap();
 
-    // ── single-component VSAs ──────────────────────────────────────
+    // -- single-component VSAs --------------------------------------
     let mut by_pen_vt: BTreeMap<(u32, u8), &super::Attribute> = BTreeMap::new();
     for a in &dict.attributes {
         let Some(pen) = a.vendor else {
@@ -274,7 +271,7 @@ fn write_attr_lookups(out: &mut String, dict: &Dictionary) {
     writeln!(out, "        }}").unwrap();
     writeln!(out, "    }}").unwrap();
 
-    // ── top-level TLV children ─────────────────────────────────────
+    // -- top-level TLV children -------------------------------------
     // Children of a `type=tlv` parent in the RFC namespace. The
     // dictionary expresses these as a 2-component OID (parent.child)
     // with no owning vendor; e.g. `IPv6-6rd-Configuration.IPv4MaskLen`
@@ -323,10 +320,10 @@ fn write_attr_lookups(out: &mut String, dict: &Dictionary) {
 }
 
 /// Emit `pub const fn lookup_vendor(u32) -> Option<VendorInfo>` inside
-/// `pub mod attrs { … }`. Maps an IANA Private Enterprise Number to a
+/// `pub mod attrs { ... }`. Maps an IANA Private Enterprise Number to a
 /// human-readable vendor record. Vendor framing fields (`type_len`,
 /// `length_len`, `has_continuation`) are not surfaced today; no
-/// caller honours non-default framing yet. Reintroduce when the
+/// caller honors non-default framing yet. Reintroduce when the
 /// dissector grows `format=t,l[,c]` support.
 fn write_vendor_lookup(out: &mut String, dict: &Dictionary) {
     use std::collections::BTreeMap;
@@ -364,8 +361,8 @@ fn write_vendor_lookup(out: &mut String, dict: &Dictionary) {
 }
 
 /// Map a dictionary [`Type`] to the runtime [`AttrKind`] literal as it
-/// appears in generated source. Folds `Uint32` → `Integer` and any
-/// `FixedOctets(_)` / `Abinary` → `Octets`, mirroring the loss-of-
+/// appears in generated source. Folds `Uint32` -> `Integer` and any
+/// `FixedOctets(_)` / `Abinary` -> `Octets`, mirroring the loss-of-
 /// detail in [`crate::AttrKind`] (the dissector treats them
 /// identically anyway).
 fn attr_kind_literal(t: Type) -> &'static str {
@@ -404,7 +401,7 @@ fn attr_kind_literal(t: Type) -> &'static str {
 /// the underlying scalar rather than being a closed Rust `enum`.
 ///
 /// Attributes whose wire type is not integer-shaped (string, octets,
-/// IP address, …) are skipped here — `VALUE` directives are rare on
+/// IP address, ...) are skipped here - `VALUE` directives are rare on
 /// those and a newtype would buy us little. Cross-dictionary `VALUE`
 /// references (an enumerator pointing to an attribute defined in a
 /// different group) are also skipped because the target type is
@@ -413,7 +410,7 @@ fn attr_kind_literal(t: Type) -> &'static str {
 fn write_values_module(out: &mut String, dict: &Dictionary) {
     use std::collections::BTreeMap;
 
-    // Index attributes by name for value → attribute lookup. A
+    // Index attributes by name for value -> attribute lookup. A
     // `BTreeMap` gives a deterministic iteration order matching the
     // dictionary, but we drive emission off the attribute list below
     // so we just need point lookups here.
@@ -462,7 +459,7 @@ fn write_values_module(out: &mut String, dict: &Dictionary) {
     .unwrap();
     writeln!(
         out,
-        "/// open — peers may send unknown values, so the type wraps its scalar"
+        "/// open - peers may send unknown values, so the type wraps its scalar"
     )
     .unwrap();
     writeln!(
@@ -491,7 +488,7 @@ fn write_values_module(out: &mut String, dict: &Dictionary) {
 
     for attr_name in order {
         let Some(attr) = attrs_by_name.get(attr_name).copied() else {
-            // Cross-dictionary VALUE — emitted attribute lives in
+            // Cross-dictionary VALUE - emitted attribute lives in
             // a different group. The reverse-lookup table still
             // covers it via `registry::value_name`.
             continue;
@@ -628,7 +625,7 @@ fn write_value_newtype(
 
     // Symmetric `PartialEq` against the underlying scalar so callers
     // can write `st == ServiceType::LOGIN_USER` directly against the
-    // raw integer returned by `attr.get(...)` — no `.as_u32()` round-trip.
+    // raw integer returned by `attr.get(...)` - no `.as_u32()` round-trip.
     writeln!(out, "    impl PartialEq<{inner}> for {type_ident} {{").unwrap();
     writeln!(out, "        #[inline]").unwrap();
     writeln!(
@@ -666,7 +663,7 @@ fn write_value_newtype(
     writeln!(out, "    }}").unwrap();
     writeln!(out).unwrap();
 
-    // IntoWire impls — one for the direct shape, plus a tagged
+    // IntoWire impls - one for the direct shape, plus a tagged
     // pair impl when the attribute has `has_tag`.
     let marker = shape.marker;
     if shape.tagged {
@@ -725,7 +722,7 @@ fn write_value_newtype(
 struct ValueShape {
     /// Rust scalar literal used as the newtype's inner type.
     inner: &'static str,
-    /// Codec wire-type marker matching the attribute (`WInteger`, …).
+    /// Codec wire-type marker matching the attribute (`WInteger`, ...).
     marker: &'static str,
     /// Whether the attribute is [`Flags::has_tag`] (changes the `IntoWire` shape).
     tagged: bool,
@@ -735,7 +732,7 @@ struct ValueShape {
 
 /// Map an attribute's type+flags to a [`ValueShape`] when its wire
 /// form is integer-like. Returns `None` for strings, octets, IP
-/// addresses, etc. — those don't get a typed enumerator newtype.
+/// addresses, etc. - those don't get a typed enumerator newtype.
 fn value_shape(t: Type, flags: Flags) -> Option<ValueShape> {
     // Encrypted attributes ship cipher-shaped values; a typed
     // enumerator over their post-decrypt form is the user's job.
@@ -891,7 +888,7 @@ fn const_ident(name: &str) -> String {
 ///   dictionary type. They map to [`WBytes`] so a typed `get(...)`
 ///   yields the raw octets and callers route plaintext through the
 ///   dedicated `Reply::add_*_password` helpers.
-/// - **Tagged** attributes (`has_tag`, RFC 2868 §3) get the
+/// - **Tagged** attributes (`has_tag`, RFC 2868 section 3) get the
 ///   tag-aware markers so consumers see a [`Tagged<V>`] view and
 ///   never have to peel the tag byte themselves.
 /// - Everything else maps directly to its scalar marker; container /
@@ -1040,9 +1037,9 @@ mod tests {
         let s = render("test", &fixture());
         // Module wrapper.
         assert!(s.contains("pub mod attrs"));
-        // Top-level attribute → Attr<WText>.
+        // Top-level attribute -> Attr<WText>.
         assert!(s.contains("pub const USER_NAME: Attr<WText> = Attr::new(1);"));
-        // Vendor attribute → VsaAttr<WBytes> (octets); PEN + code in order.
+        // Vendor attribute -> VsaAttr<WBytes> (octets); PEN + code in order.
         assert!(s.contains("pub const ACME_TOKEN: VsaAttr<WBytes> = VsaAttr::new(99, 1);"));
     }
 
@@ -1075,8 +1072,8 @@ mod tests {
     #[test]
     fn render_emits_values_module_with_newtypes() {
         // Two attributes with VALUE enumerators: one tagged
-        // (`Tunnel-Type` → `WTaggedInteger`) and one plain
-        // (`Service-Type` → `WInteger`).
+        // (`Tunnel-Type` -> `WTaggedInteger`) and one plain
+        // (`Service-Type` -> `WInteger`).
         let d = Dictionary {
             vendors: vec![],
             attributes: vec![
@@ -1126,7 +1123,7 @@ mod tests {
         assert!(s.contains("pub const FRAMED_USER: Self = Self(2u32);"));
         assert!(s.contains("pub const VLAN: Self = Self(13u32);"));
         assert!(s.contains("pub const PPTP: Self = Self(1u32);"));
-        // Plain integer attribute → IntoWire<WInteger> impl on the newtype.
+        // Plain integer attribute -> IntoWire<WInteger> impl on the newtype.
         assert!(s.contains("impl IntoWire<WInteger> for ServiceType"));
         // Symmetric PartialEq with the inner scalar so callers can
         // compare an `attr.get(...)` result directly against a const.
@@ -1135,7 +1132,7 @@ mod tests {
         // `From` round-trips between the newtype and its inner scalar.
         assert!(s.contains("impl From<u32> for ServiceType"));
         assert!(s.contains("impl From<ServiceType> for u32"));
-        // Tagged attribute → IntoWire<WTaggedInteger> for (u8, NewType).
+        // Tagged attribute -> IntoWire<WTaggedInteger> for (u8, NewType).
         assert!(s.contains("impl IntoWire<WTaggedInteger> for (u8, TunnelType)"));
         assert!(s.contains("impl IntoWire<WTaggedInteger> for Tagged<TunnelType>"));
         // Reverse-lookup accessor.
@@ -1149,7 +1146,7 @@ mod tests {
 
     #[test]
     fn values_module_skips_non_integer_attributes() {
-        // String attribute with a (rare) VALUE entry — we currently
+        // String attribute with a (rare) VALUE entry - we currently
         // skip these; the reverse-lookup table still covers them.
         let d = Dictionary {
             vendors: vec![],
@@ -1213,7 +1210,7 @@ mod tests {
                         ..Flags::default()
                     },
                 },
-                // `has_tag,encrypt=2` — encryption wins; the typed handle
+                // `has_tag,encrypt=2` - encryption wins; the typed handle
                 // exposes raw octets so callers go through the dedicated
                 // tunnel-password helper instead.
                 Attribute {
@@ -1279,7 +1276,7 @@ mod tests {
                     typ: Type::String,
                     flags: Flags::default(),
                 },
-                // Child of a non-tlv parent — must be skipped.
+                // Child of a non-tlv parent - must be skipped.
                 Attribute {
                     name: "Skip-Me".into(),
                     oid: Oid(vec![200]),

@@ -34,7 +34,7 @@
 //! # Caveats
 //!
 //! * Encrypted attributes (`User-Password`, `Tunnel-Password`) are
-//!   shown as raw hex with an `<encrypted>` marker — the dissector
+//!   shown as raw hex with an `<encrypted>` marker - the dissector
 //!   does not have access to a shared secret. A future
 //!   `dissect_with_secret` could decrypt; deferred.
 //! * Sub-VSAs packed into a single attribute-26 slot beyond the first
@@ -56,9 +56,9 @@ use crate::dict::{self, AttrInfo, AttrKind};
 const INDENT: &str = "    ";
 
 /// Hex-dump cap on raw byte values inside an attribute. Anything
-/// larger is truncated with a `…(N more)` suffix to keep log lines
+/// larger is truncated with a `...(N more)` suffix to keep log lines
 /// usable. Picked to comfortably hold a Message-Authenticator (16),
-/// EAP-Message fragment (≤253), and most realistic VSAs.
+/// EAP-Message fragment (<=253), and most realistic VSAs.
 const MAX_HEX_BYTES: usize = 64;
 
 // ---- public wrappers --------------------------------------------------
@@ -80,7 +80,7 @@ enum PacketSource<'a> {
 }
 
 impl<'a> PacketDissect<'a> {
-    /// Build a dissector view over a validated packet buffer.
+    /// Creates a dissector view over a validated packet buffer.
     #[must_use]
     pub fn new(pkt: &'a PacketBuffer) -> Self {
         Self {
@@ -88,11 +88,11 @@ impl<'a> PacketDissect<'a> {
         }
     }
 
-    /// Build a dissector view directly from raw packet bytes.
+    /// Creates a dissector view directly from raw packet bytes.
     ///
-    /// Useful for logging un-parsed input (e.g. on a header-validation
-    /// failure path); the renderer falls back to a `<malformed
-    /// header>` line if the bytes are not a valid RADIUS packet.
+    /// Useful for logging unparsed input (such as on a header-validation
+    /// failure path); the renderer falls back to a `<malformed header>`
+    /// line if the bytes are not a valid RADIUS packet.
     #[must_use]
     pub fn from_bytes(bytes: &'a [u8]) -> Self {
         Self {
@@ -138,7 +138,7 @@ pub struct HeaderDissect<'a> {
 }
 
 impl<'a> HeaderDissect<'a> {
-    /// Build a header-only dissector view.
+    /// Creates a header-only dissector view.
     #[must_use]
     pub fn new(header: &'a Header) -> Self {
         Self { header }
@@ -159,7 +159,7 @@ pub struct AttrDissect<'a> {
 }
 
 impl<'a> AttrDissect<'a> {
-    /// Build a single-attribute dissector view.
+    /// Creates a single-attribute dissector view.
     #[must_use]
     pub fn new(raw: RawAttribute<'a>) -> Self {
         Self { raw }
@@ -179,7 +179,7 @@ pub struct AttributesDissect<'a> {
 }
 
 impl<'a> AttributesDissect<'a> {
-    /// Build a dissector view over an attribute iterator.
+    /// Creates a dissector view over an attribute iterator.
     #[must_use]
     pub fn new(iter: AttributesIter<'a>) -> Self {
         Self { iter }
@@ -204,7 +204,7 @@ impl fmt::Display for AttributesDissect<'_> {
 // ---- ergonomic accessors on existing types ----------------------------
 
 impl PacketBuffer {
-    /// Wireshark-style human-readable dissection. See [`PacketDissect`].
+    /// Returns a human-readable Wireshark-style dissector view. See [`PacketDissect`].
     #[inline]
     #[must_use]
     pub fn dissect(&self) -> PacketDissect<'_> {
@@ -213,7 +213,7 @@ impl PacketBuffer {
 }
 
 impl Header {
-    /// Wireshark-style human-readable dissection. See [`HeaderDissect`].
+    /// Returns a human-readable Wireshark-style dissector view. See [`HeaderDissect`].
     #[inline]
     #[must_use]
     pub fn dissect(&self) -> HeaderDissect<'_> {
@@ -222,7 +222,7 @@ impl Header {
 }
 
 impl<'a> RawAttribute<'a> {
-    /// Wireshark-style human-readable dissection. See [`AttrDissect`].
+    /// Returns a human-readable Wireshark-style dissector view. See [`AttrDissect`].
     #[inline]
     #[must_use]
     pub fn dissect(self) -> AttrDissect<'a> {
@@ -283,13 +283,13 @@ fn write_vsa(f: &mut fmt::Formatter<'_>, indent: &str, len: u8, val: &[u8]) -> f
         "{indent}AVP: t=Vendor-Specific(26) l={len} vnd={vendor_name}({pen})"
     )?;
 
-    // RFC 2865 §5.26 framing assumed (1-byte type, 1-byte length).
-    // FreeRADIUS `format=t,l` overrides are not yet honoured here;
+    // RFC 2865 section 5.26 framing assumed (1-byte type, 1-byte length).
+    // FreeRADIUS `format=t,l` overrides are not yet honored here;
     // they are rare in the dictionaries we vendor.
     let inner_indent = format!("{indent}{INDENT}");
 
     // Walk every vendor TLV packed into this VSA slot. RFC 2865
-    // §5.26 explicitly allows multiple sub-attributes to share one
+    // section 5.26 explicitly allows multiple sub-attributes to share one
     // Vendor-Specific attribute, and Cisco AVPair stacks do so in
     // the wild.
     let mut cursor = rest;
@@ -318,27 +318,27 @@ fn write_vsa(f: &mut fmt::Formatter<'_>, indent: &str, len: u8, val: &[u8]) -> f
         let vname = entry.map_or("Unknown", |e| e.name);
         write!(f, "{inner_indent}VSA: t={vname}({v_type}) l={v_len}")?;
         // `parent_code` here is the vendor-type. The RFC-namespace
-        // `tlv_child` lookup will miss for vendor TLVs (Phase B
-        // territory), so a `Tlv`-kind vendor parent falls back to the
-        // hex dump in `write_value`'s container arm.
+        // `tlv_child` lookup misses for vendor TLVs, so a `Tlv`-kind
+        // vendor parent falls back to the hex dump in `write_value`'s
+        // container arm.
         write_value(f, &inner_indent, v_type, entry, data)?;
         cursor = &cursor[v_len..];
     }
     Ok(())
 }
 
-/// Render an Extended (RFC 6929 §2.1) or Long-Extended (§2.2)
+/// Render an Extended (RFC 6929 section 2.1) or Long-Extended (section 2.2)
 /// attribute value.
 ///
 /// `val` is the bytes following the outer 1-byte `Type` + 1-byte
-/// `Length` header — i.e. starting at the `Extended-Type` byte.
+/// `Length` header - i.e. starting at the `Extended-Type` byte.
 /// For Long-Extended the second byte is the `Flags` field whose
 /// high bit (`M`) signals fragment continuation; we surface it so
 /// operators can spot mid-stream reassembly without re-reading the
 /// RFC.
 ///
 /// When the Extended-Type byte is 26 the inner payload is itself
-/// an [Extended-Vendor-Specific (EVS, §2.4)][evs] tuple and we
+/// an [Extended-Vendor-Specific (EVS, section 2.4)][evs] tuple and we
 /// recurse into [`write_evs`] for vendor framing. Other sub-types
 /// fall through to a hex dump because the dict crate does not yet
 /// expose an Extended-child lookup.
@@ -380,7 +380,7 @@ fn write_extended(f: &mut fmt::Formatter<'_>, indent: &str, val: &[u8], long: bo
     write_raw_hex(f, &cont, inner)
 }
 
-/// Render the value of an Extended-Vendor-Specific (RFC 6929 §2.4)
+/// Render the value of an Extended-Vendor-Specific (RFC 6929 section 2.4)
 /// attribute. `val` starts at the 4-byte Vendor-Id, followed by the
 /// 1-byte Vendor-Type, followed by the vendor's value payload.
 fn write_evs(f: &mut fmt::Formatter<'_>, indent: &str, val: &[u8]) -> fmt::Result {
@@ -400,7 +400,7 @@ fn write_evs(f: &mut fmt::Formatter<'_>, indent: &str, val: &[u8]) -> fmt::Resul
     write_raw_hex(f, &cont, inner)
 }
 
-/// Render the value portion (` val=…\n`) of an AVP line.
+/// Render the value portion (` val=...\n`) of an AVP line.
 ///
 /// `parent_code` is the surrounding attribute's 1-byte type code,
 /// needed for recursive `Tlv` resolution via [`dict::tlv_child`].
@@ -508,8 +508,8 @@ fn write_value(
             // Walk back-to-back [type, length, value] triples and
             // dissect each child via `dict::tlv_child`. If the
             // first child fails to resolve we fall through to the
-            // generic container dump so vendor TLVs (Phase B) and
-            // unrecognised structures still produce useful output.
+            // generic container dump so vendor TLVs and
+            // unrecognized structures still produce useful output.
             writeln!(f)?;
             let cont = format!("{indent}{INDENT}");
             let mut cursor = val;
@@ -529,7 +529,7 @@ fn write_value(
                 cursor = &cursor[l..];
             }
             if !any_dissected && cursor.len() == val.len() {
-                // Nothing parsed — show the raw payload so the
+                // Nothing parsed - show the raw payload so the
                 // operator can still inspect the bytes.
                 write_raw_hex(f, &cont, val)?;
             } else if !cursor.is_empty() {
@@ -539,19 +539,19 @@ fn write_value(
             Ok(())
         }
         AttrKind::Extended => {
-            // RFC 6929 §2.1 framing: 1-byte Extended-Type followed
+            // RFC 6929 section 2.1 framing: 1-byte Extended-Type followed
             // by the value payload.
             write_extended(f, indent, val, false)
         }
         AttrKind::LongExtended => {
-            // RFC 6929 §2.2 framing: 1-byte Extended-Type + 1-byte
+            // RFC 6929 section 2.2 framing: 1-byte Extended-Type + 1-byte
             // Flags (M-bit = fragment continuation) + value.
             write_extended(f, indent, val, true)
         }
         AttrKind::Evs => {
-            // RFC 6929 §2.4 framing: 4-byte Vendor-Id + 1-byte
+            // RFC 6929 section 2.4 framing: 4-byte Vendor-Id + 1-byte
             // Vendor-Type + value. Reached when the dictionary
-            // registers an attribute directly as `evs` (rare —
+            // registers an attribute directly as `evs` (rare -
             // most EVS payloads arrive nested inside an `extended`
             // parent and are unwrapped by `write_extended`).
             writeln!(f)?;
@@ -561,8 +561,8 @@ fn write_value(
         AttrKind::Vsa | AttrKind::Struct => {
             // `Vsa` here only fires for nested-VSA TLV children
             // (top-level type 26 is intercepted in
-            // `write_attribute`). `Struct` (RFC 6929 §3.13) has no
-            // first-class renderer — both fall back to a hex dump
+            // `write_attribute`). `Struct` (RFC 6929 section 3.13) has no
+            // first-class renderer - both fall back to a hex dump
             // so the operator can still inspect the bytes.
             writeln!(f, " <{:?}>", entry.kind)?;
             let cont = format!("{indent}{INDENT}");
@@ -610,7 +610,7 @@ fn write_hex_inline(f: &mut fmt::Formatter<'_>, val: &[u8]) -> fmt::Result {
         write!(f, "{b:02x}")?;
     }
     if val.len() > cap {
-        write!(f, "…({} more)", val.len() - cap)?;
+        write!(f, "...({} more)", val.len() - cap)?;
     }
     Ok(())
 }
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn dissect_enumerated_integer_uses_value_name() {
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
-        // Service-Type = 2 → Framed-User
+        // Service-Type = 2 -> Framed-User
         buf.add_attribute(6, &2u32.to_be_bytes()).unwrap();
         let s = format!("{}", buf.dissect());
         assert!(s.contains("val=Framed-User(2)"), "{s}");
@@ -869,7 +869,7 @@ mod tests {
     fn dissect_vsa_walks_multiple_inner_tlvs() {
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
         // PEN + two back-to-back vendor TLVs in one VSA slot
-        // (RFC 2865 §5.26 permits this; Cisco AVPair stacks do it).
+        // (RFC 2865 section 5.26 permits this; Cisco AVPair stacks do it).
         let mut v = Vec::new();
         v.extend_from_slice(&9u32.to_be_bytes());
         v.extend_from_slice(&[1u8, 3, 0xaa]); // first TLV: type=1 len=3
@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn dissect_extended_attribute_renders_ext_type() {
-        // Extended-Type-1 (RFC 6929 §2.1, attribute 241).
+        // Extended-Type-1 (RFC 6929 section 2.1, attribute 241).
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
         // ext-type=7 + 4-byte opaque payload
         buf.add_attribute(241, &[7u8, 0xde, 0xad, 0xbe, 0xef])
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn dissect_long_extended_surfaces_flag_bits() {
-        // Long-Extended-Type-1 (RFC 6929 §2.2, attribute 245).
+        // Long-Extended-Type-1 (RFC 6929 section 2.2, attribute 245).
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
         // ext-type=3 + flags=0x80 (M=1) + 2 bytes
         buf.add_attribute(245, &[3u8, 0x80, 0xaa, 0xbb]).unwrap();
@@ -923,7 +923,7 @@ mod tests {
     #[cfg(feature = "dict-cisco")]
     #[test]
     fn dissect_extended_vendor_specific_renders_evs() {
-        // Extended-Type-1 (241) with ext-type=26 carries EVS (RFC 6929 §2.4).
+        // Extended-Type-1 (241) with ext-type=26 carries EVS (RFC 6929 section 2.4).
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
         let mut v = vec![26u8];
         v.extend_from_slice(&9u32.to_be_bytes()); // Cisco PEN
@@ -998,7 +998,7 @@ mod tests {
 
     #[test]
     fn dissect_tlv_recurses_into_named_children() {
-        // RFC 5447 §4.3: IPv6-6rd-Configuration (173) is a Tlv parent
+        // RFC 5447 section 4.3: IPv6-6rd-Configuration (173) is a Tlv parent
         // with children IPv6-6rd-IPv4MaskLen(1, Integer) and
         // IPv6-6rd-BR-IPv4-Address(3, Ipaddr).
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
@@ -1021,7 +1021,7 @@ mod tests {
     #[test]
     fn dissect_tlv_malformed_payload_does_not_panic() {
         let mut buf = PacketBuffer::new(Code::ACCESS_REQUEST, 1);
-        // child type 1, claimed length 99 — exceeds buffer.
+        // child type 1, claimed length 99 - exceeds buffer.
         buf.add_attribute(173, &[1, 99, 0, 0]).unwrap();
         let s = format!("{}", buf.dissect());
         assert!(s.contains("<malformed TLV"), "{s}");

@@ -21,12 +21,11 @@ pub use crate::SecretBytes;
 pub struct ClientId(NonZeroU64);
 
 impl ClientId {
-    /// Allocate a fresh, process-unique id.
+    /// Allocates a fresh, process-unique identifier.
     ///
     /// # Panics
     ///
-    /// Panics if the process-wide counter wraps past `u64::MAX`,
-    /// which is not reachable in any realistic deployment.
+    /// Panics if the process-wide counter wraps past `u64::MAX`.
     #[must_use]
     pub fn new() -> Self {
         // Start at 1 so NonZeroU64 invariant always holds.
@@ -58,10 +57,10 @@ impl fmt::Display for ClientId {
 /// at the store level by publishing a new `Arc<Client>`.
 ///
 /// The library deliberately keeps this record minimal: shared secret,
-/// process-unique id, and (for `RadSec`) the per-connection trust
-/// material. Any *application*-level policy — NAS-Identifier
+/// process-unique id, Message-Authenticator enforcement, and
+/// Status-Server policy. Any *application*-level policy - NAS-Identifier
 /// allow-lists, time-of-day windows, per-NAS attribute filters,
-/// quota / rate limits — belongs in the [`Handler`] where it can be
+/// quota / rate limits - belongs in the [`Handler`] where it can be
 /// expressed against the live request and produce a meaningful
 /// rejection (Access-Reject + Reply-Message). Carrying such fields
 /// here would make them silent admission gates that drop packets
@@ -77,13 +76,12 @@ pub struct Client {
 }
 
 impl Client {
-    /// Build a client with just the shared secret.
+    /// Creates a client with the given shared secret.
     ///
-    /// Defaults to **requiring** Message-Authenticator (RFC 3579
-    /// §3.2) on inbound Access-Request packets — the
-    /// `BlastRADIUS`-safe (CVE-2024-3596) posture. Use
-    /// [`Self::allow_missing_message_authenticator`] to opt out
-    /// for legacy NAS firmware that cannot emit the attribute.
+    /// Defaults to requiring `Message-Authenticator` (RFC 3579 section 3.2)
+    /// on inbound `Access-Request` packets (`BlastRADIUS` / CVE-2024-3596
+    /// mitigation). Call [`Self::allow_missing_message_authenticator`] to
+    /// opt out for legacy NAS firmware that cannot emit the attribute.
     #[must_use]
     pub fn new(secret: impl Into<SecretBytes>) -> Self {
         Self {
@@ -94,78 +92,56 @@ impl Client {
         }
     }
 
-    /// Process-unique handle.
+    /// Returns the process-unique identifier for this client.
     #[must_use]
     pub fn id(&self) -> ClientId {
         self.id
     }
 
-    /// The shared secret used to verify Authenticators and to seed
-    /// reply HMACs.
+    /// Returns the shared secret used to verify authenticators and seal
+    /// replies.
     #[must_use]
     pub fn secret(&self) -> &[u8] {
         self.secret.as_bytes()
     }
 
-    /// Whether the listener should drop inbound Access-Request
-    /// packets from this client that omit Message-Authenticator
-    /// (RFC 3579 §3.2). Defaults to `true`.
+    /// Returns `true` if inbound `Access-Request` packets without
+    /// `Message-Authenticator` (RFC 3579 section 3.2) are dropped.
     ///
-    /// The flag governs *only* the `Absent` case. A *present* but
-    /// invalid Message-Authenticator is always rejected, regardless
-    /// of this setting — RFC 3579 §3.2 leaves no room there.
-    /// Access-Request packets carrying EAP-Message always require
-    /// Message-Authenticator, even when this flag is `false`.
-    ///
-    /// Accounting-Request packets (RFC 2866) are not affected: they
-    /// authenticate via the Request Authenticator over the packet
-    /// body and have never been required to carry
-    /// Message-Authenticator. Forcing it would break essentially
-    /// every NAS in the field for no security gain.
+    /// Defaults to `true`. Governs only the absent case; a present but
+    /// invalid `Message-Authenticator` is always rejected, and packets
+    /// carrying `EAP-Message` always require `Message-Authenticator`.
+    /// `Accounting-Request` packets are unaffected.
     #[must_use]
     pub fn require_message_authenticator(&self) -> bool {
         self.require_message_authenticator
     }
 
-    /// Permit Access-Request packets from this client that omit
-    /// Message-Authenticator.
+    /// Permits `Access-Request` packets from this client that omit
+    /// `Message-Authenticator`.
     ///
-    /// **Insecure.** Without Message-Authenticator an Access-Request
-    /// has no packet integrity protection, and the MD5-based reply
-    /// authenticator is vulnerable to the `BlastRADIUS` family of
-    /// attacks (CVE-2024-3596). Enable only for a specific NAS
-    /// whose firmware cannot be updated to emit the attribute, and
-    /// keep its blast radius narrow — the flag is per-`Client`
-    /// precisely so a single legacy device does not weaken the
-    /// rest of the deployment.
-    ///
-    /// The verbose method name is deliberate; flipping this bit
-    /// should be a conscious, audit-visible act.
-    /// This opt-out never applies to requests carrying EAP-Message.
+    /// **Insecure.** Without `Message-Authenticator`, an `Access-Request`
+    /// has no packet integrity protection and is vulnerable to `BlastRADIUS`
+    /// (CVE-2024-3596). Enable only for legacy devices that cannot emit the
+    /// attribute. This opt-out never applies to requests carrying
+    /// `EAP-Message`.
     #[must_use]
     pub fn allow_missing_message_authenticator(mut self) -> Self {
         self.require_message_authenticator = false;
         self
     }
 
-    /// Whether the listener should answer Status-Server (RFC 5997)
-    /// probes for this client. Defaults to `true`.
+    /// Returns `true` if the listener answers `Status-Server` (RFC 5997)
+    /// probes from this client. Defaults to `true`.
     ///
-    /// When `false`, validated Status-Server packets from this
-    /// client are silently dropped after authenticator checks —
-    /// the same wire-level outcome as if the server-wide policy
-    /// were [`StatusServerPolicy::Disabled`](crate::server::StatusServerPolicy),
-    /// but scoped to a single peer. Useful for muting a noisy or
-    /// misconfigured NAS without affecting the rest of the
-    /// deployment.
+    /// When `false`, validated `Status-Server` packets from this client are
+    /// silently dropped.
     #[must_use]
     pub fn status_server_enabled(&self) -> bool {
         self.status_server_enabled
     }
 
-    /// Disable Status-Server (RFC 5997) responses for this client.
-    ///
-    /// See [`Self::status_server_enabled`] for the semantics.
+    /// Disables `Status-Server` (RFC 5997) responses for this client.
     #[must_use]
     pub fn disable_status_server(mut self) -> Self {
         self.status_server_enabled = false;

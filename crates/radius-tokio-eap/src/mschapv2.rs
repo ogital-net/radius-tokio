@@ -3,10 +3,9 @@
 //!
 //! Two consumers share this module:
 //!
-//! * [`crate::mschapv2::MsChapV2Server`] / [`crate::mschapv2::MsChapV2Factory`] — [`crate::inner::InnerEap`] driver
-//!   used as the inner method inside a TLS tunnel (PEAP or
-//!   EAP-TTLS). Feature: `peap`.
-//! * [`crate::mschapv2::EapMsChapV2`] / [`crate::mschapv2::EapMsChapV2Factory`] — [`EapMethod`]
+//! * [`crate::mschapv2::MsChapV2Server`] / [`crate::mschapv2::MsChapV2Factory`] - [`crate::inner::InnerEap`] driver
+//!   used as the inner method inside a PEAP tunnel. Feature: `peap`.
+//! * [`crate::mschapv2::EapMsChapV2`] / [`crate::mschapv2::EapMsChapV2Factory`] - [`EapMethod`]
 //!   driver for bare/native EAP-MSCHAPv2 over the wire (EAP type
 //!   26, no outer TLS), targeting legacy wired 802.1X.
 //!   Feature: `eap-mschapv2`.
@@ -16,8 +15,8 @@
 //! Bare EAP-MSCHAPv2 leaks the username in cleartext and lets a
 //! passive attacker capture the `(auth_challenge, peer_challenge,
 //! NT-Response)` tuple for an offline NT-hash dictionary attack
-//! (RFC 7457 §2, NIST SP 800-63B 4.2.1). It is therefore unfit
-//! for any deployment where the link is not already trusted — use
+//! (RFC 7457 section 2, NIST SP 800-63B 4.2.1). It is therefore unfit
+//! for any deployment where the link is not already trusted - use
 //! PEAP, EAP-TTLS, or EAP-TLS for WPA2/3 Enterprise. The bare
 //! variant is provided here only for legacy wired 802.1X
 //! interoperability with switches and supplicants that still ship
@@ -39,41 +38,41 @@
 //!   +-------+-------+-----------+----
 //! ```
 //!
-//! * `opcode` — 1=Challenge, 2=Response, 3=Success, 4=Failure
-//! * `ms-id` — MSCHAPv2 identifier (independent of the EAP id)
-//! * `ms-length` — total length of the type-data including these
+//! * `opcode` - 1=Challenge, 2=Response, 3=Success, 4=Failure
+//! * `ms-id` - MSCHAPv2 identifier (independent of the EAP id)
+//! * `ms-length` - total length of the type-data including these
 //!   first 4 bytes
-//! * `body` — opcode-specific (see RFC 2759 §6)
+//! * `body` - opcode-specific (see RFC 2759 section 6)
 //!
 //! Ack packets for Success / Failure carry only the bare opcode
 //! byte and omit the length header.
 //!
-//! # State machine — inner (PEAP / TTLS)
+//! # State machine - inner (PEAP)
 //!
 //! ```text
-//!   Init ── start() ──▶ EAP-Request/Identity
-//!         ◀── EAP-Response/Identity ──
+//!   Init -- start() --> EAP-Request/Identity
+//!         <-- EAP-Response/Identity --
 //!   AwaitingChallengeResponse
-//!         ── EAP-Request/MSCHAPv2(Challenge) ──▶
-//!         ◀── EAP-Response/MSCHAPv2(Response) ──
+//!         -- EAP-Request/MSCHAPv2(Challenge) -->
+//!         <-- EAP-Response/MSCHAPv2(Response) --
 //!   AwaitingSuccessAck
-//!         ── EAP-Request/MSCHAPv2(Success) ──▶
-//!         ◀── EAP-Response/MSCHAPv2(Success-ack) ──
-//!   Done(Success)        // → InnerOutcome::Success
+//!         -- EAP-Request/MSCHAPv2(Success) -->
+//!         <-- EAP-Response/MSCHAPv2(Success-ack) --
+//!   Done(Success)        // -> InnerOutcome::Success
 //! ```
 //!
-//! # State machine — native ([`crate::mschapv2::EapMsChapV2`])
+//! # State machine - native ([`crate::mschapv2::EapMsChapV2`])
 //!
 //! Identity is owned by [`crate::handler::EapHandler`], so the
 //! native driver skips the Identity round and begins at the
 //! Challenge:
 //!
 //! ```text
-//!   Init ── start() ──▶ MSCHAPv2(Challenge) type-data
-//!         ◀── MSCHAPv2(Response) type-data ──
+//!   Init -- start() --> MSCHAPv2(Challenge) type-data
+//!         <-- MSCHAPv2(Response) type-data --
 //!   AwaitingSuccessAck or AwaitingFailureAck
-//!         ── MSCHAPv2(Success | Failure) type-data ──▶
-//!         ◀── MSCHAPv2(ack) type-data ──
+//!         -- MSCHAPv2(Success | Failure) type-data -->
+//!         <-- MSCHAPv2(ack) type-data --
 //!   Done(Success | Failure)
 //! ```
 //!
@@ -101,7 +100,7 @@ const OP_RESPONSE: u8 = 2;
 const OP_SUCCESS: u8 = 3;
 const OP_FAILURE: u8 = 4;
 
-/// Default `Name` field embedded in the `MSCHAPv2` Challenge — purely
+/// Default `Name` field embedded in the `MSCHAPv2` Challenge - purely
 /// informational, the peer doesn't authenticate it.
 pub const DEFAULT_SERVER_NAME: &[u8] = b"radius-tokio";
 
@@ -110,7 +109,7 @@ pub const DEFAULT_SERVER_NAME: &[u8] = b"radius-tokio";
 /// The server calls [`Credentials::lookup`] once it has the
 /// EAP-Identity username, then compares the recomputed
 /// NT-Response against the wire value in constant time. The
-/// store returns the cleartext password (or NT hash — both are
+/// store returns the cleartext password (or NT hash - both are
 /// accepted via [`MsChapSecret`]). Returning `None` triggers an
 /// inner EAP-Failure.
 ///
@@ -121,13 +120,8 @@ pub const DEFAULT_SERVER_NAME: &[u8] = b"radius-tokio";
 /// the outer RADIUS request for stores that key off NAS
 /// metadata or vendor attributes.
 pub trait Credentials: Send + Sync + 'static {
-    /// Resolve `username` to the credential the server will
-    /// use to compute the expected NT-Response. Returns `None`
-    /// for an unknown user.
-    ///
-    /// The returned future is `Send` so the EAP driver can `.await`
-    /// it across runtime boundaries (e.g. while talking to a
-    /// database or LDAP backend).
+    /// Resolves `username` to the credential used to compute the expected
+    /// NT-Response, or returns `None` for an unknown user.
     fn lookup<'a>(
         &'a self,
         outer: &'a Outer<'a>,
@@ -165,8 +159,8 @@ pub struct StaticCredentials {
 }
 
 impl StaticCredentials {
-    /// Build a store that returns `password` for the single user
-    /// `username` and `None` for everyone else.
+    /// Creates a store returning `password` for `username` and `None` for all
+    /// other users.
     #[must_use]
     pub fn cleartext(username: impl Into<Vec<u8>>, password: impl Into<String>) -> Self {
         Self {
@@ -175,7 +169,7 @@ impl StaticCredentials {
         }
     }
 
-    /// Build a store seeded with a precomputed NT hash.
+    /// Creates a store seeded with a precomputed 16-byte NT hash.
     #[must_use]
     pub fn nt_hash(username: impl Into<Vec<u8>>, hash: [u8; 16]) -> Self {
         Self {
@@ -235,14 +229,14 @@ pub struct MsChapV2Server<C: Credentials> {
 
 #[cfg(feature = "peap")]
 impl<C: Credentials> MsChapV2Server<C> {
-    /// Build a fresh server state machine with the conventional
-    /// [`DEFAULT_SERVER_NAME`].
+    /// Creates a server state machine using [`DEFAULT_SERVER_NAME`].
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self::with_server_name(creds, DEFAULT_SERVER_NAME.to_vec())
     }
 
-    /// Build a server state machine with a custom server name.
+    /// Creates a server state machine with a custom `Name` field in the
+    /// challenge.
     #[must_use]
     pub fn with_server_name(creds: Arc<C>, server_name: Vec<u8>) -> Self {
         Self {
@@ -273,8 +267,8 @@ impl<C: Credentials> InnerEap for MsChapV2Server<C> {
         _outer_attributes: &'a [u8],
     ) -> impl std::future::Future<Output = Result<Vec<u8>, Error>> + Send + 'a {
         async move {
-            // Inner EAP-Request/Identity. RFC 3748 §5.1 says the
-            // Type-Data may carry a UTF-8 prompt; we leave it empty —
+            // Inner EAP-Request/Identity. RFC 3748 section 5.1 says the
+            // Type-Data may carry a UTF-8 prompt; we leave it empty -
             // wpa_supplicant ignores the prompt either way.
             let id = self.next_id();
             let mut out = Vec::with_capacity(5);
@@ -404,7 +398,7 @@ pub struct MsChapV2Factory<C: Credentials> {
 
 #[cfg(feature = "peap")]
 impl<C: Credentials> MsChapV2Factory<C> {
-    /// Build a factory using [`DEFAULT_SERVER_NAME`].
+    /// Creates a factory using [`DEFAULT_SERVER_NAME`].
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self {
@@ -413,7 +407,7 @@ impl<C: Credentials> MsChapV2Factory<C> {
         }
     }
 
-    /// Override the `MSCHAPv2` Challenge `Name` field.
+    /// Overrides the `MSCHAPv2` Challenge `Name` field.
     #[must_use]
     pub fn with_server_name(mut self, name: impl Into<Vec<u8>>) -> Self {
         self.server_name = name.into();
@@ -433,10 +427,10 @@ impl<C: Credentials> InnerFactory for MsChapV2Factory<C> {
     }
 }
 
-// ── Codec helpers ────────────────────────────────────────────────────────
+// -- Codec helpers --------------------------------------------------------
 //
 // The type-data builders below produce the bytes that sit after
-// the EAP `Code | Identifier | Length | Type` header — i.e. what an
+// the EAP `Code | Identifier | Length | Type` header - i.e. what an
 // [`EapMethod`] driver hands back from `start`/`step`. The full
 // EAP-packet builders (`build_challenge` and friends) used by the
 // PEAP/TTLS [`InnerEap`] path are thin wrappers that prefix the
@@ -484,7 +478,7 @@ fn build_success_type_data(ms_id: u8, auth_resp: &[u8; 42]) -> Vec<u8> {
 
 /// Build the `MSCHAPv2(Failure)` type-data with an empty body.
 fn build_failure_type_data(ms_id: u8) -> Vec<u8> {
-    // RFC 2759 §6.4 allows an "E=..." ASCII error string;
+    // RFC 2759 section 6.4 allows an "E=..." ASCII error string;
     // wpa_supplicant treats either way as a hard reject so we
     // send an empty body.
     build_envelope_type_data(ms_id, OP_FAILURE, &[])
@@ -581,7 +575,7 @@ mod tests {
     }
 }
 
-// ── Native (bare) EAP-MSCHAPv2 ───────────────────────────────────────────
+// -- Native (bare) EAP-MSCHAPv2 -------------------------------------------
 //
 // The outer `EapHandler` already owns identity capture and EAP-id
 // allocation, so the native driver works in type-data only and
@@ -599,7 +593,7 @@ enum NativeState {
     AwaitingFailureAck,
 }
 
-/// Native (bare) EAP-MSCHAPv2 server state machine — EAP type 26
+/// Native (bare) EAP-MSCHAPv2 server state machine - EAP type 26
 /// over the wire with no outer TLS, targeting legacy wired 802.1X.
 ///
 /// Build one per session via [`EapMsChapV2Factory`]. The peer
@@ -619,15 +613,14 @@ pub struct EapMsChapV2<C: Credentials> {
 
 #[cfg(feature = "eap-mschapv2")]
 impl<C: Credentials> EapMsChapV2<C> {
-    /// Build a fresh per-session state machine using the
-    /// conventional [`DEFAULT_SERVER_NAME`] in the Challenge.
+    /// Creates a per-session state machine using [`DEFAULT_SERVER_NAME`].
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self::with_server_name(creds, DEFAULT_SERVER_NAME.to_vec())
     }
 
-    /// Build a fresh per-session state machine with a custom
-    /// `Name` field in the Challenge.
+    /// Creates a per-session state machine with a custom `Name` field in the
+    /// challenge.
     #[must_use]
     pub fn with_server_name(creds: Arc<C>, server_name: Vec<u8>) -> Self {
         Self {
@@ -772,7 +765,7 @@ pub struct EapMsChapV2Factory<C: Credentials> {
 
 #[cfg(feature = "eap-mschapv2")]
 impl<C: Credentials> EapMsChapV2Factory<C> {
-    /// Build a factory using [`DEFAULT_SERVER_NAME`].
+    /// Creates a factory using [`DEFAULT_SERVER_NAME`].
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self {
@@ -781,7 +774,7 @@ impl<C: Credentials> EapMsChapV2Factory<C> {
         }
     }
 
-    /// Override the `MSCHAPv2` Challenge `Name` field.
+    /// Overrides the `MSCHAPv2` Challenge `Name` field.
     #[must_use]
     pub fn with_server_name(mut self, name: impl Into<Vec<u8>>) -> Self {
         self.server_name = name.into();

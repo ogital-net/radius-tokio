@@ -2,8 +2,8 @@
 //! puts on the outer Access-Request, observed via the
 //! [`radius_tokio_eap::Outer`] handed to [`Credentials::lookup`].
 //!
-//! Mirrors [`eapol_test_md5`](./eapol_test_md5.rs) — same wiring,
-//! same supplicant invocation — but wraps the static credential
+//! Mirrors [`eapol_test_md5`](./eapol_test_md5.rs) - same wiring,
+//! same supplicant invocation - but wraps the static credential
 //! store in a small recorder so the test can pin the exact set of
 //! outer attribute type codes the supplicant emits on the second
 //! (credential-bearing) Access-Request: `User-Name`,
@@ -165,23 +165,23 @@ async fn eapol_test_outer_attributes_visible_to_credentials() {
     // Exact-set freeze for hostap `eapol_test` 2.x on the second
     // (credential-bearing) Access-Request. Pinning the full set
     // (not just a subset) surfaces both regressions in this crate
-    // — e.g. the handler accidentally dropping or rewriting an
-    // attribute on its way to `Credentials::lookup` — and upstream
+    // - e.g. the handler accidentally dropping or rewriting an
+    // attribute on its way to `Credentials::lookup` - and upstream
     // changes in the bundled supplicant's defaults.
     //
     // Attribute provenance:
-    //   1  User-Name              (RFC 2865 §5.1, sent by peer)
+    //   1  User-Name              (RFC 2865 section 5.1, sent by peer)
     //   4  NAS-IP-Address         (eapol_test default: 127.0.0.1)
     //   6  Service-Type           (eapol_test default: Framed)
     //  12  Framed-MTU             (eapol_test default: 1400)
-    //  24  State                  (RFC 2865 §5.24, echoed from
+    //  24  State                  (RFC 2865 section 5.24, echoed from
     //                              the handler's Access-Challenge
     //                              cookie)
     //  31  Calling-Station-Id     (eapol_test default MAC)
     //  61  NAS-Port-Type          (eapol_test default: Wireless-802.11)
     //  77  Connect-Info           ("CONNECT 11Mbps 802.11b" or similar)
-    //  79  EAP-Message            (RFC 3579 §3.1, carries MD5-Response)
-    //  80  Message-Authenticator  (RFC 3579 §3.2, keyed HMAC)
+    //  79  EAP-Message            (RFC 3579 section 3.1, carries MD5-Response)
+    //  80  Message-Authenticator  (RFC 3579 section 3.2, keyed HMAC)
     let expected: BTreeSet<u8> = [1u8, 4, 6, 12, 24, 31, 61, 77, 79, 80]
         .into_iter()
         .collect();

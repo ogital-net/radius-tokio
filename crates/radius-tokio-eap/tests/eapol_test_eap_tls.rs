@@ -11,14 +11,14 @@
 //! * A real TLS 1.2 / 1.3 handshake completes between `eapol_test`'s
 //!   `wpa_supplicant` frontend and our in-process `TlsConnection`,
 //!   carried over EAP-Message fragments inside RADIUS.
-//! * The server's reply chain (`Access-Challenge × N → Access-Accept`)
-//!   round-trips `State` (RFC 2865 §5.24) and `Message-Authenticator`
+//! * The server's reply chain (`Access-Challenge x N -> Access-Accept`)
+//!   round-trips `State` (RFC 2865 section 5.24) and `Message-Authenticator`
 //!   (RFC 3579 / RFC 9716).
 //! * The final `Access-Accept` carries usable `MS-MPPE-Send-Key` /
 //!   `MS-MPPE-Recv-Key` VSAs derived from the RFC 5216 / RFC 9190
 //!   keying-material export.
 //! * The supplicant signals
-//!   `EAP authentication completed successfully` — i.e. it accepted
+//!   `EAP authentication completed successfully` - i.e. it accepted
 //!   our server certificate (signed by the test CA) and we accepted
 //!   its client certificate (signed by the same CA).
 //!

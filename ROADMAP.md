@@ -1,6 +1,6 @@
 # Roadmap
 
-Planned, not-yet-shipped work. Items here are **intent, not commitment** —
+Planned, not-yet-shipped work. Items here are **intent, not commitment** -
 they describe shape and rationale so contributors can pick them up or
 veto them without re-deriving the context. Once a roadmap item lands,
 its entry moves to [`CHANGELOG.md`](CHANGELOG.md) and is removed from
@@ -25,7 +25,7 @@ fragment cache lifetime, ID-space sharing with the plain UDP listener.
 
 ### PROXY protocol v2 ingress
 
-Five-byte PROXY v2 header parsing at accept time on both UDP and
+PROXY protocol v2 header parsing at accept time on both UDP and
 TCP/TLS listeners so the library can recover the original NAS source
 address when a load balancer is in front (HAProxy, AWS NLB, Envoy).
 Off by default; enabled per-listener so trusted-LB and direct-NAS
@@ -47,16 +47,18 @@ naturally with the dissector work for `LongExtended` already in
 
 ## Server
 
-### Request governor
+### Per-client rate limiting and server-wide concurrency cap
 
-Two complementary back-pressure knobs, both off by default:
+Per-listener UDP concurrency (`max_in_flight_udp`), pending UDP lookups
+(`max_pending_udp_lookups`), and per-connection RadSec pipelining
+(`max_in_flight_radsec_per_connection`) are implemented. Two
+complementary opt-in controls remain planned:
 
-* A global in-flight semaphore that caps the number of concurrent
-  handler invocations and rejects (or queues with a deadline) once
-  saturated, so a slow downstream cannot grow the Tokio task set
-  without bound.
-* A per-client token bucket on top of `ClientStore` for QPS shaping
-  — protects against a single misbehaving NAS swamping the listener
+* A server-wide in-flight semaphore across all listeners and RadSec
+  connections, rejecting excess traffic (or queueing with a deadline)
+  once saturated.
+* A per-client token bucket on top of `ClientStore` for QPS shaping,
+  protecting against a single misbehaving NAS swamping the listener
   before the de-dup cache catches the retransmits.
 
 Both should integrate with the existing `radius_tokio.packets_dropped`
@@ -64,11 +66,11 @@ counter so operators see *why* a drop happened, not just that it did.
 
 ### Tracing spans
 
-Structured `tracing::span!`s threaded from accept → validate →
-dispatch → reply with stable field names (`code`, `identifier`,
+Structured `tracing::span!`s threaded from accept -> validate ->
+dispatch -> reply with stable field names (`code`, `identifier`,
 `client_addr`, `handler_outcome`). Consumers wire this into their
 own subscriber; we don't pick a backend. Most of the call sites
-already emit `tracing::debug!` events — promoting the surrounding
+already emit `tracing::debug!` events - promoting the surrounding
 scopes to spans makes per-request timing and correlation IDs
 available without extra plumbing.
 
@@ -79,16 +81,16 @@ available without extra plumbing.
 The companion `radius-tokio-eap` crate ships MD5-Challenge and the
 TLS family today. The roadmap, in rough priority order:
 
-* **EAP-GTC (RFC 3748 §5.6)** — straight token / OTP prompt, no
+* **EAP-GTC (RFC 3748 section 5.6)** - straight token / OTP prompt, no
   crypto state machine. Lowest-effort addition; useful inside
   TTLS/PEAP tunnels.
-* **EAP-AKA' (RFC 5448)** — 3GPP authentication for ePDG / non-3GPP
+* **EAP-AKA' (RFC 5448)** - 3GPP authentication for ePDG / non-3GPP
   Wi-Fi offload deployments. High-value for telecom integrators;
   requires HMAC-SHA-256 (now exposed in `crypto::hmac_sha256`).
-* **EAP-PWD (RFC 5931)** — password-authenticated key exchange,
+* **EAP-PWD (RFC 5931)** - password-authenticated key exchange,
   avoids the cleartext-to-tunnel pattern of PEAP/TTLS. Lower
   priority because deployments are rare.
-* **EAP-FAST (RFC 4851) / EAP-TEAP (RFC 7170)** — Cisco / IETF
+* **EAP-FAST (RFC 4851) / EAP-TEAP (RFC 7170)** - Cisco / IETF
   successor to PEAP. Useful for sites already on FAST; design
   question is whether PAC provisioning is in or out of scope.
 

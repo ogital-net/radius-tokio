@@ -13,10 +13,10 @@ use super::{authenticator, message_authenticator};
 ///
 /// All responses except `Accounting-Response` paired with an
 /// `Accounting-Request` must carry a valid `Message-Authenticator`
-/// (RFC 3579 §3.2 / `BlastRADIUS` defense). Note that this includes
+/// (RFC 3579 section 3.2 / `BlastRADIUS` defense). Note that this includes
 /// `Status-Server` responses (`Access-Accept` and `Accounting-Response`),
 /// which is stricter than legacy servers that omit `Message-Authenticator`
-/// on `Status-Server` replies per RFC 5997 §5.2 examples.
+/// on `Status-Server` replies per RFC 5997 section 5.2 examples.
 #[derive(Debug)]
 pub struct Response {
     header: Header,
@@ -25,33 +25,33 @@ pub struct Response {
 }
 
 impl Response {
-    /// Response packet code.
+    /// Returns the response packet code.
     #[must_use]
     pub fn code(&self) -> Code {
         self.header.code
     }
 
-    /// Correlation identifier of the completed exchange.
+    /// Returns the correlation identifier of the completed exchange.
     #[must_use]
     pub fn identifier(&self) -> u8 {
         self.header.identifier
     }
 
-    /// Authenticator from the original request, not the response header.
+    /// Returns the authenticator from the original request, not the response header.
     ///
-    /// Use this with [`crate::mppe::mppe_key_decrypt`] to recover MPPE keys.
+    /// Pass this value to [`crate::mppe::mppe_key_decrypt`] to recover MPPE keys.
     #[must_use]
     pub fn request_authenticator(&self) -> &[u8; 16] {
         &self.request_authenticator
     }
 
-    /// The verified wire packet, excluding UDP padding.
+    /// Returns the verified wire packet bytes, excluding UDP padding.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.packet
     }
 
-    /// Borrow the response as an `AttributesView`.
+    /// Borrows the response as an [`AttributesView`].
     #[must_use]
     pub fn attributes(&self) -> &Self {
         self

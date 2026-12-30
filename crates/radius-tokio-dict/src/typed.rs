@@ -3,7 +3,7 @@
 //! The build-time codegen emits one `const` per `ATTRIBUTE` line: an
 //! [`Attr<T>`] for top-level attributes or a [`VsaAttr<T>`] for those
 //! living inside a `BEGIN-VENDOR` block. The marker type `T` records
-//! the wire type so the value decoder is selected at the call site —
+//! the wire type so the value decoder is selected at the call site -
 //! no runtime dispatch, no allocation, fully inlinable.
 //!
 //! Callers use these handles via the codec's `RawAttribute::get` accessor
@@ -27,7 +27,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// (the bytes after the 2-byte type+length header) decodes into a
 /// borrowed Rust view.
 ///
-/// `decode` returns `None` on any malformed input — wrong length for a
+/// `decode` returns `None` on any malformed input - wrong length for a
 /// fixed-size scalar, invalid UTF-8 for a [`WText`], etc. Callers treat
 /// `None` as "skip this attribute" rather than a hard error so a single
 /// mangled attribute does not poison the whole packet.
@@ -37,14 +37,13 @@ pub trait WireType: 'static {
     /// owning packet buffer.
     type View<'a>;
 
-    /// Decode value octets. `bytes` is the slice *after* the type+length
-    /// header.
+    /// Decodes value octets following the type and length header.
     fn decode(bytes: &[u8]) -> Option<Self::View<'_>>;
 }
 
 // ---------- markers ----------------------------------------------------
 
-/// UTF-8 text (`string` in dictionaries; RFC 8044 §3.4 nominates UTF-8).
+/// UTF-8 text (`string` in dictionaries; RFC 8044 section 3.4 nominates UTF-8).
 /// Decodes via [`std::str::from_utf8`]; non-UTF-8 yields `None`.
 /// Reach for [`WBytes`] if you need to tolerate legacy non-UTF-8 strings.
 pub struct WText;
@@ -72,7 +71,7 @@ pub struct WEther;
 /// 8-byte interface identifier (`ifid`).
 pub struct WIfid;
 
-/// Tagged UTF-8 text (RFC 2868 §3.5: `string has_tag`).
+/// Tagged UTF-8 text (RFC 2868 section 3.5: `string has_tag`).
 ///
 /// Wire layout: an optional 1-byte tag in the range `0x01..=0x1F`
 /// followed by the UTF-8 payload. If the first byte is `> 0x1F` it is
@@ -80,7 +79,7 @@ pub struct WIfid;
 /// [`Tagged<&str>`]; encodes from [`Tagged<&str>`] or `(u8, &str)`.
 pub struct WTaggedText;
 
-/// Tagged 32-bit unsigned integer (RFC 2868 §3.6: `integer has_tag`).
+/// Tagged 32-bit unsigned integer (RFC 2868 section 3.6: `integer has_tag`).
 ///
 /// Wire layout is always 4 bytes: the first byte is the tag and the
 /// remaining 3 bytes are the big-endian integer value (24-bit range).
@@ -89,7 +88,7 @@ pub struct WTaggedText;
 /// [`Tagged<u32>`]; encodes from [`Tagged<u32>`] or `(u8, u32)`.
 pub struct WTaggedInteger;
 
-/// Value-plus-tag pair returned for tagged attributes (RFC 2868 §3.1).
+/// Value-plus-tag pair returned for tagged attributes (RFC 2868 section 3.1).
 ///
 /// `tag` is `Some(t)` when the on-wire encoding carried a tag byte in
 /// the `0x00..=0x1F` range that groups this attribute with other
@@ -98,13 +97,13 @@ pub struct WTaggedInteger;
 /// byte `> 0x1F`, in which case `value` holds the full 32-bit integer).
 ///
 /// On encode, `Some(t)` writes the tag byte (clamped to `t & 0x1F`)
-/// and `None` omits it — except for tagged integers, where the wire
+/// and `None` omits it - except for tagged integers, where the wire
 /// format is always 4 bytes; an untagged tagged-integer therefore
 /// writes the full `u32` and the caller must ensure the high byte is
 /// `> 0x1F` (otherwise a peer will decode it as a tagged value).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tagged<V> {
-    /// RFC 2868 §3.1 tag in the range `0x00..=0x1F`, or `None` if the
+    /// RFC 2868 section 3.1 tag in the range `0x00..=0x1F`, or `None` if the
     /// attribute was sent untagged.
     pub tag: Option<u8>,
     /// The attribute's typed value.
@@ -112,8 +111,8 @@ pub struct Tagged<V> {
 }
 
 impl<V> Tagged<V> {
-    /// Build a tagged pair. The tag is masked to its lower 5 bits per
-    /// RFC 2868 §3.1.
+    /// Creates a tagged pair with `tag` masked to its lower 5 bits per
+    /// RFC 2868 section 3.1.
     #[inline]
     #[must_use]
     pub const fn new(tag: u8, value: V) -> Self {
@@ -123,7 +122,7 @@ impl<V> Tagged<V> {
         }
     }
 
-    /// Build a pair with no tag byte on the wire.
+    /// Creates a pair with no tag byte on the wire.
     #[inline]
     #[must_use]
     pub const fn untagged(value: V) -> Self {
@@ -236,8 +235,8 @@ impl WireType for WIfid {
 /// Split a tagged value's leading byte into `(tag, rest)`.
 ///
 /// Returns `(Some(t), &bytes[1..])` if `bytes[0]` lies in the
-/// reserved tag range `0x00..=0x1F`, otherwise `(None, bytes)` —
-/// matching the RFC 2868 §3.1 rule that values above `0x1F` are
+/// reserved tag range `0x00..=0x1F`, otherwise `(None, bytes)` -
+/// matching the RFC 2868 section 3.1 rule that values above `0x1F` are
 /// payload bytes, not tags.
 #[inline]
 fn split_tag(bytes: &[u8]) -> (Option<u8>, &[u8]) {
@@ -262,7 +261,7 @@ impl WireType for WTaggedInteger {
     type View<'a> = Tagged<u32>;
     #[inline]
     fn decode(bytes: &[u8]) -> Option<Tagged<u32>> {
-        // RFC 2868 §3.6 fixes the on-wire size at 4 bytes.
+        // RFC 2868 section 3.6 fixes the on-wire size at 4 bytes.
         let octets: [u8; 4] = bytes.try_into().ok()?;
         if octets[0] <= 0x1F {
             // Tagged: first byte is the tag, remaining 3 bytes are the
@@ -289,12 +288,12 @@ impl WireType for WTaggedInteger {
 /// constructible, and disappears entirely after monomorphization.
 #[derive(Debug)]
 pub struct Attr<T: WireType> {
-    /// RADIUS attribute type code (RFC 2865 §5 field 1).
+    /// RADIUS attribute type code (RFC 2865 section 5 field 1).
     pub code: u8,
     _wire: PhantomData<fn() -> T>,
 }
 
-// Hand-impl `Copy`/`Clone` so the bound stays free of `T: Copy` — the
+// Hand-impl `Copy`/`Clone` so the bound stays free of `T: Copy` - the
 // derive would add it even though `PhantomData<fn() -> T>` is `Copy`
 // for any `T`.
 impl<T: WireType> Copy for Attr<T> {}
@@ -305,7 +304,7 @@ impl<T: WireType> Clone for Attr<T> {
 }
 
 impl<T: WireType> Attr<T> {
-    /// Build a handle for the given attribute code. Used by codegen.
+    /// Creates a typed handle for `code`.
     #[must_use]
     pub const fn new(code: u8) -> Self {
         Self {
@@ -336,8 +335,7 @@ impl<T: WireType> Clone for VsaAttr<T> {
 }
 
 impl<T: WireType> VsaAttr<T> {
-    /// Build a handle for the given vendor PEN + per-vendor type. Used
-    /// by codegen.
+    /// Creates a typed handle for `(vendor, vendor_type)`.
     #[must_use]
     pub const fn new(vendor: u32, vendor_type: u8) -> Self {
         Self {
@@ -350,14 +348,14 @@ impl<T: WireType> VsaAttr<T> {
 
 /// Typed handle to a TLV sub-attribute living inside a top-level
 /// `tlv`-typed parent (e.g. `IPv6-6rd-Configuration` from RFC 6930
-/// → `IPv6-6rd-IPv4MaskLen` at OID `173.1`).
+/// -> `IPv6-6rd-IPv4MaskLen` at OID `173.1`).
 ///
 /// Records the parent's attribute type byte and the child's sub-type
 /// byte. The wire layout inside the parent's value bytes is a flat
-/// sequence of `sub_type (1) || sub_length (1) || data` triples —
+/// sequence of `sub_type (1) || sub_length (1) || data` triples -
 /// i.e. the same framing as a top-level RADIUS attribute, just nested
-/// one level. Multi-level nesting (parent → child → grandchild) is
-/// not modelled; no current vendored dictionary uses it for this
+/// one level. Multi-level nesting (parent -> child -> grandchild) is
+/// not modeled; no current vendored dictionary uses it for this
 /// shape.
 #[derive(Debug)]
 pub struct TlvAttr<T: WireType> {
@@ -376,7 +374,7 @@ impl<T: WireType> Clone for TlvAttr<T> {
 }
 
 impl<T: WireType> TlvAttr<T> {
-    /// Build a handle for `parent.child`. Used by codegen.
+    /// Creates a typed handle for `parent.child`.
     #[must_use]
     pub const fn new(parent: u8, child: u8) -> Self {
         Self {
@@ -389,11 +387,11 @@ impl<T: WireType> TlvAttr<T> {
 
 /// Typed handle to a TLV sub-attribute living inside a vendor-specific
 /// `tlv`-typed parent (e.g. `Ruckus-TC-Attr-Ids-With-Quota` at vendor
-/// PEN 25053 vendor-type 146 → `Ruckus-TC-Name-Quota` at OID `146.1`).
+/// PEN 25053 vendor-type 146 -> `Ruckus-TC-Name-Quota` at OID `146.1`).
 ///
-/// On the wire the parent is wrapped in the standard VSA envelope —
+/// On the wire the parent is wrapped in the standard VSA envelope -
 /// `26 || total-len || vendor-id (4) || vendor-type || vendor-len ||
-/// data` — and `data` is a flat sequence of `sub_type (1) ||
+/// data` - and `data` is a flat sequence of `sub_type (1) ||
 /// sub_length (1) || value` triples.
 #[derive(Debug)]
 pub struct VsaTlvAttr<T: WireType> {
@@ -414,7 +412,7 @@ impl<T: WireType> Clone for VsaTlvAttr<T> {
 }
 
 impl<T: WireType> VsaTlvAttr<T> {
-    /// Build a handle for `vendor / parent.child`. Used by codegen.
+    /// Creates a typed handle for `vendor / parent.child`.
     #[must_use]
     pub const fn new(vendor: u32, parent: u8, child: u8) -> Self {
         Self {
@@ -431,18 +429,17 @@ impl<T: WireType> VsaTlvAttr<T> {
 /// Conversion from a Rust value into the wire-format value bytes of a
 /// dictionary attribute.
 ///
-/// Parameterised by the wire-type marker `T` so a single Rust type can
+/// Parameterized by the wire-type marker `T` so a single Rust type can
 /// be encoded multiple ways (e.g. `&[u8]` is `IntoWire<WBytes>` only,
-/// not `IntoWire<WText>` — UTF-8 input goes through `&str` instead).
+/// not `IntoWire<WText>` - UTF-8 input goes through `&str` instead).
 /// The `T` parameter is supplied by the [`Attr<T>`] / [`VsaAttr<T>`]
 /// handle at the call site, so type inference picks the right impl
 /// without callers spelling `T` out.
 ///
-/// Implementors `extend` `out` with exactly the value octets — no
-/// type/length header, no vendor framing. The packet builder owns
-/// that envelope.
+/// Implementors extend `out` with the value octets only, without type,
+/// length, or vendor framing.
 pub trait IntoWire<T: WireType> {
-    /// Append the encoded value bytes to `out`.
+    /// Appends the encoded value bytes to `out`.
     fn write_value(self, out: &mut Vec<u8>);
 }
 
@@ -547,7 +544,7 @@ impl IntoWire<WIfid> for [u8; 8] {
 // --- tagged encoders ---------------------------------------------------
 //
 // Tag bytes are masked to 5 bits (`& 0x1F`) on emit, matching the
-// RFC 2868 §3.1 tag space; passing a wider value silently truncates
+// RFC 2868 section 3.1 tag space; passing a wider value silently truncates
 // rather than corrupting the wire by spilling into the payload range.
 
 impl IntoWire<WTaggedText> for Tagged<&str> {
@@ -583,7 +580,7 @@ impl IntoWire<WTaggedText> for (u8, &str) {
 impl IntoWire<WTaggedInteger> for Tagged<u32> {
     #[inline]
     fn write_value(self, out: &mut Vec<u8>) {
-        // RFC 2868 §3.6 forces a 4-byte wire form. When the caller
+        // RFC 2868 section 3.6 forces a 4-byte wire form. When the caller
         // requests a tag, emit `tag (1) || value[1..4] (3)` so the
         // 24-bit value occupies the lower three octets. When they
         // omit the tag, emit the full 32-bit big-endian integer; the
@@ -659,7 +656,7 @@ mod tests {
 
     #[test]
     fn tagged_text_decode_with_tag() {
-        // `0x01 || "vpn0"` — tag 1, value "vpn0".
+        // `0x01 || "vpn0"` - tag 1, value "vpn0".
         let v = WTaggedText::decode(b"\x01vpn0").unwrap();
         assert_eq!(v.tag, Some(1));
         assert_eq!(v.value, "vpn0");
@@ -667,7 +664,7 @@ mod tests {
 
     #[test]
     fn tagged_text_decode_untagged_when_high_byte() {
-        // First byte 0x76 ('v') > 0x1F — no tag, whole string is value.
+        // First byte 0x76 ('v') > 0x1F - no tag, whole string is value.
         let v = WTaggedText::decode(b"vpn0").unwrap();
         assert_eq!(v.tag, None);
         assert_eq!(v.value, "vpn0");
@@ -695,7 +692,7 @@ mod tests {
 
     #[test]
     fn tagged_integer_decode_untagged() {
-        // First byte 0xAA > 0x1F — whole word is the integer value.
+        // First byte 0xAA > 0x1F - whole word is the integer value.
         let v = WTaggedInteger::decode(&[0xAA, 0xBB, 0xCC, 0xDD]).unwrap();
         assert_eq!(v.tag, None);
         assert_eq!(v.value, 0xAABB_CCDD);

@@ -1,4 +1,4 @@
-//! PAP (`User-Password`) verification — RFC 2865 §5.2.
+//! PAP (`User-Password`) verification - RFC 2865 section 5.2.
 //!
 //! The NAS XOR-encrypts the user's cleartext password with a stream
 //! derived from `MD5(secret || prev_block)`, seeded by the Request
@@ -19,7 +19,7 @@ use super::VerifyOutcome;
 /// constant-time compare. Matches the RFC's 128-byte ciphertext cap.
 const MAX_EXPECTED_LEN: usize = 128;
 
-/// Verify a PAP credential against an expected cleartext password.
+/// Verifies a PAP credential against an expected cleartext password.
 ///
 /// Returns:
 ///
@@ -77,10 +77,10 @@ pub fn verify(
     })
 }
 
-/// Decrypt the `User-Password` attribute and return the cleartext.
+/// Decrypts the `User-Password` attribute and returns the cleartext.
 ///
-/// For consumers that need to forward the cleartext to an external
-/// backend (LDAP simple bind, PAM, SQL `crypt(3)` compare, …) rather
+/// Intended for callers that must forward the cleartext to an external
+/// backend (LDAP simple bind, PAM, SQL `crypt(3)` compare, ...) rather
 /// than compare it locally. The returned [`ZeroizingBytes`] holds a
 /// sensitive secret and scrubs the buffer with `OPENSSL_cleanse` on
 /// drop, so callers should pass it onward without retaining copies
@@ -93,8 +93,8 @@ pub fn verify(
 ///
 /// # Errors
 ///
-/// * [`PapError::Attribute`] — the attribute list could not be parsed.
-/// * [`PapError::Malformed`] — `User-Password` length is not a non-zero
+/// * [`PapError::Attribute`] - the attribute list could not be parsed.
+/// * [`PapError::Malformed`] - `User-Password` length is not a non-zero
 ///   multiple of 16, or exceeds 128 bytes.
 pub fn decrypt_user_password(
     request: &Request<'_>,
@@ -150,7 +150,7 @@ mod tests {
     use crate::server::Client;
     use std::sync::Arc;
 
-    // RFC 2865 §7.1 KAT.
+    // RFC 2865 section 7.1 KAT.
     const SECRET: &[u8] = b"xyzzy5461";
     const AUTH: [u8; 16] = [
         0x0f, 0x40, 0x3f, 0x94, 0x73, 0x97, 0x80, 0x57, 0xbd, 0x83, 0xd5, 0xcb, 0x98, 0xf4, 0x22,

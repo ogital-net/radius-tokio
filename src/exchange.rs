@@ -15,7 +15,7 @@ use crate::{CodecError, PacketBuffer, SecretBytes};
 
 /// Default lifetime for retaining an idle target's RADIUS Identifier
 /// cursor after its last in-flight request completes. Exceeds the
-/// standard 30s server deduplication window (RFC 5080 §2.2.2) so
+/// standard 30s server deduplication window (RFC 5080 section 2.2.2) so
 /// sequential requests to a returning target never collide with cached
 /// replies while transient endpoints are reclaimed once expired.
 pub(crate) const DEFAULT_IDLE_CURSOR_TTL: Duration = Duration::from_secs(60);
@@ -47,7 +47,7 @@ pub struct ClientConfig {
     pub idle_cursor_ttl: Duration,
     /// Maximum number of distinct endpoints tracked concurrently across
     /// active requests and unexpired idle cursors. Unexpired cursors are
-    /// never evicted early — contacting a new endpoint while all slots are
+    /// never evicted early - contacting a new endpoint while all slots are
     /// occupied by active or unexpired endpoints returns
     /// [`ClientError::PeerLimit`] until an idle cursor expires after
     /// `idle_cursor_ttl`, preventing silent accounting deduplication.

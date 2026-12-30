@@ -14,7 +14,7 @@
 //! [`Server::run`](radius_tokio::server::Server::run) owns the accept
 //! loops and only returns once every listener task has exited.
 //! Because `run` takes `self` by value, you cannot call any method on
-//! the `Server` once it is running — including asking it to stop.
+//! the `Server` once it is running - including asking it to stop.
 //! That is what [`ShutdownHandle`] is for: grab one *before* moving
 //! the server into a task, then signal it from anywhere.
 //!
@@ -22,7 +22,7 @@
 //! signal handlers, admin HTTP endpoints, watchdogs, or any other
 //! out-of-band control plane the consumer wires up.
 //!
-//! Dropping every clone of the handle does *not* trigger shutdown —
+//! Dropping every clone of the handle does *not* trigger shutdown -
 //! the server keeps running until something explicitly calls
 //! [`shutdown`](ShutdownHandle::shutdown). Wrap the handle in your
 //! own RAII type if you want drop-to-shutdown semantics.
@@ -66,7 +66,7 @@ async fn main() -> std::io::Result<()> {
     // Grab the shutdown handle *before* moving the server into the
     // task. The handle is cloneable, so you can hand copies to as
     // many control-plane components as you like (signal handler,
-    // admin endpoint, supervisor, …).
+    // admin endpoint, supervisor, ...).
     let shutdown = server.shutdown_handle();
 
     let run = tokio::spawn(server.run());
@@ -80,7 +80,7 @@ async fn main() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await?;
     println!("\nshutdown signal received, draining...");
 
-    // `shutdown` is idempotent — calling it twice is a no-op, and
+    // `shutdown` is idempotent - calling it twice is a no-op, and
     // calling it after the server has already exited is also a no-op.
     shutdown.shutdown();
 

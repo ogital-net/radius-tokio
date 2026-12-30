@@ -1,15 +1,15 @@
 //! End-to-end accounting flow against a real `Server` over UDP.
 //!
-//! Drives the full RFC 2866 lifecycle (Start → Interim-Update →
+//! Drives the full RFC 2866 lifecycle (Start -> Interim-Update ->
 //! Stop) plus a NAS retransmit of the Stop, and asserts:
 //!
 //! * the server replies with Accounting-Response for every step;
 //! * the handler sees the right `Acct-Status-Type` for each step;
-//! * the server's Response Authenticator (RFC 2866 §3) and
-//!   reply-side Message-Authenticator (RFC 3579 §3.2) are valid;
+//! * the server's Response Authenticator (RFC 2866 section 3) and
+//!   reply-side Message-Authenticator (RFC 3579 section 3.2) are valid;
 //! * a NAS retransmit of the Stop with the same identifier and
 //!   request-authenticator is satisfied from the dedup cache (RFC
-//!   5080 §2.2.2) — the handler does *not* run a second time.
+//!   5080 section 2.2.2) - the handler does *not* run a second time.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -68,7 +68,7 @@ impl Handler for AcctHandler {
 /// Acct-Status-Type. Returns `(request_authenticator, datagram)`.
 ///
 /// The Authenticator field of an Accounting-Request is `MD5(packet
-/// with the auth field zeroed || secret)` (RFC 2866 §3); we delegate
+/// with the auth field zeroed || secret)` (RFC 2866 section 3); we delegate
 /// that math to the library's own helper so the test stays
 /// independent of any second MD5 implementation.
 fn build_accounting_request(
@@ -167,7 +167,7 @@ async fn full_accounting_lifecycle() {
     assert!(authenticator::verify_response(&reply, &stop_auth, &secret));
 
     // ---------- NAS retransmit of the Stop ----------
-    // Same identifier + same request-authenticator → dedup cache hit;
+    // Same identifier + same request-authenticator -> dedup cache hit;
     // the handler must NOT run a second time, but we must still see a
     // valid reply on the wire.
     nas.send_to(&stop_pkt, bind_addr).await.unwrap();
@@ -222,7 +222,7 @@ async fn bad_secret_drops_accounting_request() {
     let (_, pkt) = build_accounting_request(7, AcctStatusType::Start, "sess-x", b"WRONG");
     nas.send_to(&pkt, bind_addr).await.unwrap();
 
-    // No reply expected — the server silently drops on auth failure.
+    // No reply expected - the server silently drops on auth failure.
     let mut buf = vec![0u8; 4096];
     let res = tokio::time::timeout(Duration::from_millis(150), nas.recv_from(&mut buf)).await;
     assert!(res.is_err(), "no reply expected for bad authenticator");

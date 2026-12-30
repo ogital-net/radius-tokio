@@ -1,8 +1,8 @@
-//! [`CachedStore`] — TTL + negative-cache + single-flight wrapper around
+//! [`CachedStore`] - TTL + negative-cache + single-flight wrapper around
 //! any [`ClientStore`].
 //!
 //! Many real-world deployments resolve a peer through a slow backend
-//! (SQL, HTTP, LDAP, …). Looking that up on every inbound packet puts
+//! (SQL, HTTP, LDAP, ...). Looking that up on every inbound packet puts
 //! the backend on the request hot path. `CachedStore` interposes a
 //! small in-memory cache:
 //!
@@ -18,7 +18,7 @@
 //!
 //! The cache is keyed by the packet's source [`IpAddr`] (not the full
 //! [`SocketAddr`]): RADIUS clients are identified by IP per
-//! RFC 2865 §3, and ephemeral source-port churn would otherwise
+//! RFC 2865 section 3, and ephemeral source-port churn would otherwise
 //! fragment the cache.
 //!
 //! `CachedStore` is intentionally *not* a session store, an LRU, or a
@@ -45,7 +45,7 @@ use crate::obs::metrics;
 ///
 /// Defaults are conservative: 30 s positive TTL, 1 s negative TTL.
 /// Pick values that match how quickly the backing store can publish
-/// changes — a lower TTL means fresher results but more upstream
+/// changes - a lower TTL means fresher results but more upstream
 /// load.
 #[derive(Debug, Clone, Copy)]
 pub struct CacheConfig {
@@ -159,13 +159,15 @@ impl CacheState {
 }
 
 impl<S> CachedStore<S> {
-    /// Wrap `inner` with the given cache configuration.
+    /// Wraps `inner` with the given cache configuration and the default
+    /// capacity of 65,536 entries.
     #[must_use]
     pub fn new(inner: S, config: CacheConfig) -> Self {
         Self::with_capacity(inner, config, 65_536)
     }
 
-    /// Wrap `inner` with a hard limit on resolved and pending entries.
+    /// Wraps `inner` with a hard limit on resolved and pending entries.
+    ///
     /// If all slots are pending, new keys bypass caching rather than
     /// interrupting existing single-flight lookups.
     ///
@@ -183,20 +185,20 @@ impl<S> CachedStore<S> {
         }
     }
 
-    /// Wrap `inner` with [`CacheConfig::default`].
+    /// Wraps `inner` with [`CacheConfig::default`].
     #[must_use]
     pub fn with_defaults(inner: S) -> Self {
         Self::new(inner, CacheConfig::default())
     }
 
-    /// Borrow the wrapped store.
+    /// Returns a reference to the wrapped store.
     #[must_use]
     pub fn inner(&self) -> &S {
         &self.inner
     }
 
-    /// Drop any cached entry for `addr`. The next lookup for that IP
-    /// will go to the backend.
+    /// Evicts any cached entry for `addr` so the next lookup hits the
+    /// backend.
     ///
     /// In-flight lookups are left alone and may still populate the cache.
     pub fn invalidate(&self, addr: IpAddr) {
@@ -213,7 +215,8 @@ impl<S> CachedStore<S> {
         }
     }
 
-    /// Drop every resolved entry and release unused map capacity.
+    /// Drops every resolved entry and releases unused map capacity.
+    ///
     /// In-flight lookups are not interrupted.
     pub fn clear(&self) {
         let mut map = self.lock_state();
@@ -235,7 +238,7 @@ impl<S> CachedStore<S> {
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, CacheState> {
         // Poisoned mutexes only happen if a thread panicked while
-        // holding the lock — recover the guard so a single bad
+        // holding the lock - recover the guard so a single bad
         // lookup doesn't permanently brick the cache.
         self.state
             .lock()
@@ -306,7 +309,7 @@ impl<S: ClientStore> ClientStore for CachedStore<S> {
                     // before dropping its sender. `Lagged` cannot
                     // happen with a single send on a fresh receiver;
                     // `Closed` only fires if the resolver task was
-                    // cancelled before sending — fall through to a
+                    // cancelled before sending - fall through to a
                     // direct lookup so we never deadlock.
                     match rx.recv().await {
                         Ok(v) => v,
@@ -468,7 +471,7 @@ mod tests {
     #[tokio::test]
     async fn ephemeral_port_does_not_fragment_cache() {
         // Two packets from the same NAS but different source ports
-        // (e.g. retry behaviour) must hit the same cache entry.
+        // (e.g. retry behavior) must hit the same cache entry.
         let client = Arc::new(Client::new(b"x".as_slice()));
         let inner = CountingStore::new(Some(Arc::clone(&client)));
         let cache = CachedStore::with_defaults(inner);
@@ -551,7 +554,7 @@ mod tests {
         cache.lookup_udp(addr("10.0.0.2")).await;
         assert_eq!(cache.inner().calls(), 2);
 
-        // `clear` evicts both resolved entries — next lookups must
+        // `clear` evicts both resolved entries - next lookups must
         // hit the backend again.
         cache.clear();
         cache.lookup_udp(addr("10.0.0.1")).await;

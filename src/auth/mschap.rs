@@ -16,11 +16,11 @@
 //!
 //! # Cryptography
 //!
-//! Both versions ultimately call `ChallengeResponse` (RFC 2759 §8.5):
+//! Both versions ultimately call `ChallengeResponse` (RFC 2759 section 8.5):
 //! pad the 16-byte NT password hash to 21 bytes with zeros, split into
 //! three 7-byte DES keys, and ECB-encrypt the 8-byte challenge with
 //! each. v2 first derives the 8-byte challenge from the peer /
-//! authenticator challenges and the username via SHA-1 (RFC 2759 §8.2).
+//! authenticator challenges and the username via SHA-1 (RFC 2759 section 8.2).
 //!
 //! The NT password hash is `MD4(UTF-16LE(password))`. Consumers that
 //! store the NT hash directly should pass [`MsChapSecret::NtHash`] to
@@ -54,12 +54,12 @@ const VT_MS_CHAP_RESPONSE: u8 = 1;
 const VT_MS_CHAP_CHALLENGE: u8 = 11;
 const VT_MS_CHAP2_RESPONSE: u8 = 25;
 
-// MS-CHAP-Response (RFC 2548 §2.1.3) wire layout: 50 octets total
+// MS-CHAP-Response (RFC 2548 section 2.1.3) wire layout: 50 octets total
 // = ident(1) || flags(1) || lm-resp(24) || nt-resp(24).
 const MS_CHAP_RESPONSE_LEN: usize = 50;
 const MS_CHAP_RESPONSE_NT_OFFSET: usize = 2 + 24;
 
-// MS-CHAP2-Response (RFC 2548 §2.3.2) wire layout: 50 octets total
+// MS-CHAP2-Response (RFC 2548 section 2.3.2) wire layout: 50 octets total
 // = ident(1) || flags(1) || peer-challenge(16) || reserved(8) || nt-resp(24).
 const MS_CHAP2_RESPONSE_LEN: usize = 50;
 const MS_CHAP2_RESPONSE_PEER_OFFSET: usize = 2;
@@ -68,9 +68,9 @@ const MS_CHAP2_RESPONSE_NT_OFFSET: usize = 2 + 16 + 8;
 const MS_CHAP_V1_CHALLENGE_LEN: usize = 8;
 const MS_CHAP_V2_CHALLENGE_LEN: usize = 16;
 
-// `Magic server to client signing constant` (RFC 2759 §8.7).
+// `Magic server to client signing constant` (RFC 2759 section 8.7).
 const MAGIC1: &[u8; 39] = b"Magic server to client signing constant";
-// `Pad to make it do more than one iteration` (RFC 2759 §8.7).
+// `Pad to make it do more than one iteration` (RFC 2759 section 8.7).
 const MAGIC2: &[u8; 41] = b"Pad to make it do more than one iteration";
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -106,7 +106,7 @@ impl MsChapSecret<'_> {
     }
 }
 
-/// Compute the NT password hash defined by RFC 2759 §8.3:
+/// Computes the NT password hash defined by RFC 2759 section 8.3:
 /// `MD4(UTF-16LE(password))`.
 ///
 /// Exposed so callers that store the NT hash can derive it once and
@@ -122,7 +122,7 @@ pub fn nt_password_hash(password: &str) -> [u8; 16] {
     hash
 }
 
-/// Verify an MS-CHAPv1 credential (RFC 2433 + RFC 2548 §2.1).
+/// Verifies an MS-CHAPv1 credential (RFC 2433 + RFC 2548 section 2.1).
 ///
 /// Returns:
 ///
@@ -169,7 +169,7 @@ pub fn verify_v1(
     })
 }
 
-/// Verify an MS-CHAPv2 credential (RFC 2759 + RFC 2548 §2.3).
+/// Verifies an MS-CHAPv2 credential (RFC 2759 + RFC 2548 section 2.3).
 ///
 /// Returns:
 ///
@@ -177,11 +177,10 @@ pub fn verify_v1(
 ///   `MS-CHAP-Challenge` (16 octets), `MS-CHAP2-Response` (50 octets),
 ///   and `User-Name` are all present and well-formed.
 /// * [`VerifyOutcome::Missing`] when any of those attributes is absent
-///   or malformed (the request is using some other auth scheme).
+///   or malformed.
 ///
-/// On `Match`, the handler will typically also call
-/// [`v2_success_response`] to compute the `AuthenticatorResponse`
-/// string for the `MS-CHAP2-Success` VSA.
+/// On `Match`, callers typically invoke [`v2_success_response`] to compute
+/// the `AuthenticatorResponse` string for the `MS-CHAP2-Success` VSA.
 ///
 /// # Errors
 ///
@@ -216,19 +215,10 @@ pub fn verify_v2(
     })
 }
 
-/// Compute the MS-CHAPv2 NT-Response (RFC 2759 §8.1) directly from
-/// raw inputs, without going through the `MS-CHAP-Challenge` /
-/// `MS-CHAP2-Response` Microsoft VSAs that bare RADIUS uses.
+/// Computes the MS-CHAPv2 NT-Response (RFC 2759 section 8.1) directly from
+/// raw inputs.
 ///
-/// `EAP-MSCHAPv2` (EAP type 26, RFC 2759 +
-/// draft-kamath-pppext-eap-mschapv2) ships these fields inside an
-/// `EAP-Message` payload rather than as VSAs. Consumers terminating EAP-MSCHAPv2 themselves parse the EAP
-/// frame and feed the resulting authenticator challenge, peer
-/// challenge, username, and password into this helper to compute the
-/// expected 24-byte NT-Response, then compare in constant time.
-///
-/// `username` is fed through the same `DOMAIN\` stripping as
-/// `verify_v2`; pass the raw User-Name value (or the EAP identity).
+/// `username` uses the same `DOMAIN\` stripping as `verify_v2`.
 #[must_use]
 pub fn v2_nt_response(
     auth_challenge: &[u8; 16],
@@ -243,17 +233,14 @@ pub fn v2_nt_response(
     resp
 }
 
-/// Compute the MS-CHAPv2 `AuthenticatorResponse` (RFC 2759 §8.7) for a
-/// successful authentication.
+/// Computes the MS-CHAPv2 `AuthenticatorResponse` (RFC 2759 section 8.7) for
+/// a successful authentication.
 ///
-/// The returned 42-byte value is the ASCII string `"S="` followed by
-/// 40 uppercase hex characters. Prefix it with [`V2Fields::ident`] from
-/// [`extract_v2`] when writing the Access-Accept's `MS-CHAP2-Success` VSA.
+/// The returned 42-byte value is `"S="` followed by 40 uppercase ASCII hex
+/// characters. Prefix it with [`V2Fields::ident`] from [`extract_v2`] when
+/// writing the `MS-CHAP2-Success` VSA.
 ///
-/// Returns `Ok(None)` if any of the attributes the function needs are
-/// missing or malformed; the caller should normally have already
-/// established a successful [`verify_v2`] call before invoking
-/// this helper.
+/// Returns `Ok(None)` if any required attribute is missing or malformed.
 ///
 /// # Errors
 ///
@@ -283,17 +270,12 @@ pub fn v2_success_response(
     )))
 }
 
-/// Compute the MS-CHAPv2 `AuthenticatorResponse` (RFC 2759 §8.7) from
-/// raw inputs.
+/// Computes the MS-CHAPv2 `AuthenticatorResponse` (RFC 2759 section 8.7)
+/// from raw inputs.
 ///
-/// Companion to [`v2_nt_response`] for consumers terminating
-/// EAP-MSCHAPv2 themselves: parse the EAP frame, then feed the four
-/// raw fields plus the password into this helper to obtain the
-/// 42-byte ASCII string `"S=<40 uppercase hex>"` that goes in the
-/// `MSCHAPv2` Success message.
-///
-/// `username` follows the same `DOMAIN\` stripping rule as
-/// `verify_v2` (available with the `server` feature).
+/// Returns the 42-byte ASCII string `"S=<40 uppercase hex>"` used in an
+/// MS-CHAPv2 Success message. `username` follows the same `DOMAIN\`
+/// stripping rule as `verify_v2` (available with the `server` feature).
 #[must_use]
 pub fn v2_authenticator_response(
     auth_challenge: &[u8; 16],
@@ -351,7 +333,7 @@ pub struct V2Fields<'a> {
     pub username: &'a [u8],
 }
 
-/// Extract bare-RADIUS MS-CHAPv2 fields without verifying credentials.
+/// Extracts bare-RADIUS MS-CHAPv2 fields without verifying credentials.
 ///
 /// Use this to forward an exchange to a backend identity service instead of
 /// parsing the Microsoft VSAs again. For local verification, use [`verify_v2`].
@@ -362,6 +344,7 @@ pub struct V2Fields<'a> {
 /// domain-stripped; preserve the original identity separately when needed.
 ///
 /// # Errors
+///
 /// Forwards [`AttributeError`] for malformed attribute lists encountered
 /// while locating the required fields. This is not a full-packet validator.
 #[cfg(feature = "server")]
@@ -397,7 +380,7 @@ pub fn extract_v2<'a>(request: &Request<'a>) -> Result<Option<V2Fields<'a>>, Att
     }))
 }
 
-/// `ChallengeResponse` (RFC 2759 §8.5): zero-pad the 16-byte hash to
+/// `ChallengeResponse` (RFC 2759 section 8.5): zero-pad the 16-byte hash to
 /// 21 bytes, slice into three 7-byte DES keys, and ECB-encrypt the
 /// 8-byte challenge with each.
 fn challenge_response(challenge: [u8; 8], password_hash: &[u8; 16]) -> [u8; 24] {
@@ -416,7 +399,7 @@ fn challenge_response(challenge: [u8; 8], password_hash: &[u8; 16]) -> [u8; 24] 
     out
 }
 
-/// `ChallengeHash` (RFC 2759 §8.2): SHA-1 over the peer challenge,
+/// `ChallengeHash` (RFC 2759 section 8.2): SHA-1 over the peer challenge,
 /// authenticator challenge, and username; the first 8 bytes of the
 /// digest are the 8-byte challenge fed into `ChallengeResponse`.
 fn challenge_hash(
@@ -434,7 +417,7 @@ fn challenge_hash(
     out
 }
 
-/// Strip an optional `DOMAIN\` prefix from a User-Name. RFC 2759 §8.2
+/// Strip an optional `DOMAIN\` prefix from a User-Name. RFC 2759 section 8.2
 /// specifies that the username fed to `ChallengeHash` is "the username
 /// (without any Windows NT domain prefix)".
 fn strip_domain(name: &[u8]) -> &[u8] {
@@ -502,7 +485,7 @@ mod tests {
     use crate::server::Client;
     use std::sync::Arc;
 
-    // RFC 2759 §9.2 trace ----------------------------------------------------
+    // RFC 2759 section 9.2 trace ----------------------------------------------------
     const USER_NAME: &[u8] = b"User";
     const PASSWORD: &str = "clientPass";
     const AUTH_CHALLENGE: [u8; 16] = [
@@ -801,7 +784,7 @@ mod tests {
         let mut buf = [0u8; 50];
         buf[0] = 0x42; // ident
         buf[1] = 0x01; // Use-NT flag
-                       // LM-Response (24) left zero — intentionally ignored.
+                       // LM-Response (24) left zero - intentionally ignored.
         buf[MS_CHAP_RESPONSE_NT_OFFSET..MS_CHAP_RESPONSE_LEN].copy_from_slice(nt_resp);
         buf
     }

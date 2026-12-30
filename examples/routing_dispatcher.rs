@@ -1,17 +1,17 @@
 //! Example: two layers of routing.
 //!
-//! 1. **Outer (code-based)** — [`CodeRouter`] dispatches by RADIUS
+//! 1. **Outer (code-based)** - [`CodeRouter`] dispatches by RADIUS
 //!    [`Code`] so each sub-handler only sees the code it
 //!    registered for. The same router is shared across every
-//!    listener (UDP auth, UDP accounting, and — if the `radsec`
-//!    feature is enabled — a multiplexed RadSec connection that
+//!    listener (UDP auth, UDP accounting, and - if the `radsec`
+//!    feature is enabled - a multiplexed RadSec connection that
 //!    carries all four request codes).
-//! 2. **Inner (attribute-based)** — inside the Access-Request
+//! 2. **Inner (attribute-based)** - inside the Access-Request
 //!    sub-handler, dispatch on the credential the NAS supplied
 //!    (EAP / PAP / CHAP) in a single pass over the attribute
 //!    region using [`Request::attributes_iter`] +
 //!    [`RawAttribute::matches`]. This is the idiom for multi-
-//!    attribute presence routing — one walk, zero allocation, no
+//!    attribute presence routing - one walk, zero allocation, no
 //!    extra API surface.
 //!
 //! Run with:
@@ -32,7 +32,7 @@
 //! 3. Match on the resulting tuple and hand off.
 //!
 //! For a single-attribute presence check use [`Request::contains`]
-//! instead — it short-circuits on the first match.
+//! instead - it short-circuits on the first match.
 //!
 //! [`Handler`]: radius_tokio::server::Handler
 //! [`CodeRouter`]: radius_tokio::server::CodeRouter
@@ -54,7 +54,7 @@ use radius_tokio::server::{
 use radius_tokio::AttributesView;
 use radius_tokio::Code;
 
-// ─── inner dispatch: which credential did the NAS supply? ──────
+// --- inner dispatch: which credential did the NAS supply? ------
 
 /// Which credential the NAS supplied, decided in one walk over the
 /// request's attribute region.
@@ -63,7 +63,7 @@ enum AuthType {
     Eap,
     Pap,
     Chap,
-    /// Access-Request with no recognised credential — most NASes
+    /// Access-Request with no recognized credential - most NASes
     /// never send this, but it's a reply-Reject path worth keeping
     /// explicit rather than letting it fall through silently.
     Unknown,
@@ -71,7 +71,7 @@ enum AuthType {
 
 /// Classify the request in one pass. Stops at the first malformed
 /// attribute (the iterator yields `Err`), matching the rest of the
-/// library's "halt on corruption" behaviour.
+/// library's "halt on corruption" behavior.
 fn classify(req: &Request<'_>) -> AuthType {
     let (mut eap, mut pap, mut chap) = (false, false, false);
     for slot in req.attributes_iter() {
@@ -80,8 +80,8 @@ fn classify(req: &Request<'_>) -> AuthType {
         pap |= raw.matches(attrs::USER_PASSWORD);
         chap |= raw.matches(attrs::CHAP_PASSWORD);
     }
-    // EAP wins if present — an EAP-capable supplicant may also send
-    // a dummy User-Password ("\0") per RFC 3579 §3.3, and routing on
+    // EAP wins if present - an EAP-capable supplicant may also send
+    // a dummy User-Password ("\0") per RFC 3579 section 3.3, and routing on
     // PAP first would mis-dispatch those.
     match (eap, pap, chap) {
         (true, _, _) => AuthType::Eap,
@@ -91,7 +91,7 @@ fn classify(req: &Request<'_>) -> AuthType {
     }
 }
 
-// ─── shared state ──────────────────────────────────────────────
+// --- shared state ----------------------------------------------
 
 /// Trivial state object shared across every sub-handler. In a real
 /// deployment this would hold a session store, a credential
@@ -117,10 +117,10 @@ impl Stats {
     }
 }
 
-// ─── per-code sub-handlers ─────────────────────────────────────
+// --- per-code sub-handlers -------------------------------------
 //
 // Each sub-handler is its own `Handler` impl. None of them need to
-// check `request.code()` — the outer `CodeRouter` already routed
+// check `request.code()` - the outer `CodeRouter` already routed
 // the request to the right slot.
 
 /// Access-Request sub-handler. Performs the attribute-based inner
@@ -159,7 +159,7 @@ impl Handler for AccessHandler {
 }
 
 /// Accounting-Request sub-handler. Echoes with the canonical
-/// Accounting-Response per RFC 2866 §4.2.
+/// Accounting-Response per RFC 2866 section 4.2.
 struct AccountingHandler {
     stats: Arc<Stats>,
 }
@@ -200,7 +200,7 @@ impl Handler for CoaHandler {
             request.src(),
         );
         // `coa_ack()` returns Some on CoA-Request / Disconnect-Request
-        // and None on anything else — but the router guarantees we
+        // and None on anything else - but the router guarantees we
         // only see CoA-Request here, so the unwrap is structurally
         // safe.
         std::future::ready(HandlerResult::Reply(
@@ -211,7 +211,7 @@ impl Handler for CoaHandler {
     }
 }
 
-/// Disconnect-Request sub-handler. Same shape as the CoA handler —
+/// Disconnect-Request sub-handler. Same shape as the CoA handler -
 /// kept separate to make the routing structure obvious.
 struct DisconnectHandler {
     stats: Arc<Stats>,
@@ -238,7 +238,7 @@ impl Handler for DisconnectHandler {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    // Single shared state object cloned into every sub-handler —
+    // Single shared state object cloned into every sub-handler -
     // exactly the pattern a real deployment uses to plumb a session
     // store, credential backend, etc.
     let stats = Arc::new(Stats::default());
@@ -276,7 +276,7 @@ async fn main() -> std::io::Result<()> {
     //   .listen_radsec(":2083".parse().unwrap(), tls_ctx)
     //
     // which carries every request code on one TLS connection and
-    // fans them out through the same router — illustrating the
+    // fans them out through the same router - illustrating the
     // "single handler set, every transport" payoff of `CodeRouter`.
     let server = Server::builder()
         .clients(store)

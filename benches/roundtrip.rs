@@ -1,7 +1,7 @@
 //! Synchronous in-process roundtrip: decode an inbound Access-Request,
 //! verify its Message-Authenticator, build an Access-Accept reply, and
 //! seal it. This is the codec / crypto portion of the UDP hot path,
-//! without sockets or task spawn — useful as a noise-free baseline for
+//! without sockets or task spawn - useful as a noise-free baseline for
 //! the per-packet steady-state cost the runtime adds on top.
 
 #![allow(missing_docs)]
@@ -88,7 +88,7 @@ fn bench_roundtrip(c: &mut Criterion) {
             let reply = build_reply(h.identifier);
             let sealed = reply.seal_for(&h.authenticator, SECRET);
 
-            // Sanity check folded into the bench so the optimiser can't
+            // Sanity check folded into the bench so the optimizer can't
             // delete the work.
             debug_assert!(authenticator::verify_response(
                 sealed.as_bytes(),

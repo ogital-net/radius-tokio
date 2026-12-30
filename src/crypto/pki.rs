@@ -5,13 +5,13 @@
 //! certificate per NAS. Setting that up correctly with `openssl`
 //! one-liners is a known source of friction. This module wraps the
 //! `aws-lc-sys` libcrypto surface to spin up an X.509 PKI with
-//! defaults that satisfy RFC 6614 §2.3 and the relevant CABF /
+//! defaults that satisfy RFC 6614 section 2.3 and the relevant CABF /
 //! RFC 5280 hygiene rules out of the box.
 //!
 //! # Scope
 //!
 //! Deliberately small. The module does **not** aspire to be a
-//! general-purpose PKI library — there is no CSR support, no CRL,
+//! general-purpose PKI library - there is no CSR support, no CRL,
 //! no OCSP, no encrypted-key PEM, no custom extensions. What it
 //! does is:
 //!
@@ -29,7 +29,7 @@
 //! generates the subject's keypair itself when issuing a leaf and
 //! returns both halves to the caller (see [`IssuedCertificate`]).
 //! That violates the textbook rule that a private key should
-//! never leave the subject — but it's the only shape that works
+//! never leave the subject - but it's the only shape that works
 //! without CSRs, and the alternative (every consumer wires up
 //! their own CSR plumbing for a quickstart) defeats the point of
 //! the module.
@@ -44,7 +44,7 @@
 //! * demos and quickstarts.
 //!
 //! Larger deployments should bring their own CA (Vault PKI,
-//! step-ca, AWS Private CA, smallstep, …) that does CSRs the
+//! step-ca, AWS Private CA, smallstep, ...) that does CSRs the
 //! right way and feed its output into [`crate::tls::TlsContext`]
 //! directly.
 //!
@@ -54,18 +54,18 @@
 //! |---|---|---|
 //! | Key algorithm | ECDSA P-256 | Smaller, faster, RFC 8422; widely supported by NAS firmware. |
 //! | Signature digest | SHA-256 | RFC 5280 baseline; SHA-1 is dead. |
-//! | Serial | 128-bit `BN_rand` | RFC 5280 §4.1.2.2 unpredictability. |
+//! | Serial | 128-bit `BN_rand` | RFC 5280 section 4.1.2.2 unpredictability. |
 //! | CA validity | 10 years | Long enough not to require frequent rotation; short enough to bound damage. |
 //! | Leaf validity | 2 years | Pragmatic for private mTLS; CABF 397-day rules don't apply off the WebPKI. |
-//! | Server EKU | serverAuth | RFC 6614 §2.3. |
-//! | Client EKU | clientAuth | RFC 6614 §2.3. |
+//! | Server EKU | serverAuth | RFC 6614 section 2.3. |
+//! | Client EKU | clientAuth | RFC 6614 section 2.3. |
 //! | Server KU | digitalSignature, keyEncipherment | TLS 1.2 cipher suites need both. |
 //! | Client KU | digitalSignature | mTLS client auth signs the handshake transcript. |
-//! | SubjectKeyIdentifier | hash of SPKI | RFC 5280 §4.2.1.2. |
-//! | AuthorityKeyIdentifier | issuer's SKI | RFC 5280 §4.2.1.1. |
-//! | SAN | mandatory for leaves | RFC 6614 §2.3; CABF; modern verifiers require SAN. |
-//! | BasicConstraints (CA) | `CA:TRUE` | RFC 5280 §4.2.1.9. |
-//! | BasicConstraints (leaf) | `CA:FALSE` | RFC 5280 §4.2.1.9. |
+//! | SubjectKeyIdentifier | hash of SPKI | RFC 5280 section 4.2.1.2. |
+//! | AuthorityKeyIdentifier | issuer's SKI | RFC 5280 section 4.2.1.1. |
+//! | SAN | mandatory for leaves | RFC 6614 section 2.3; CABF; modern verifiers require SAN. |
+//! | BasicConstraints (CA) | `CA:TRUE` | RFC 5280 section 4.2.1.9. |
+//! | BasicConstraints (leaf) | `CA:FALSE` | RFC 5280 section 4.2.1.9. |
 //!
 //! # Example
 //!
@@ -151,7 +151,7 @@ pub struct PrivateKey {
     pkey: EvpPkeyOwned,
 }
 
-// SAFETY: After construction the `EVP_PKEY` is read-only — we never
+// SAFETY: After construction the `EVP_PKEY` is read-only - we never
 // hand out `&mut` access and aws-lc tolerates concurrent reads.
 unsafe impl Send for PrivateKey {}
 // SAFETY: see above.
@@ -174,7 +174,7 @@ unsafe impl Sync for Certificate {}
 ///
 /// In a textbook PKI the subject (NAS) generates its own keypair
 /// locally, sends a CSR carrying just the public key, and the CA
-/// signs a cert against it — the private key never leaves the
+/// signs a cert against it - the private key never leaves the
 /// subject. This module deliberately does **not** support CSRs
 /// (see the module-level "Scope" section), so [`issue_server`] /
 /// [`issue_client`] generate the keypair on the CA host and hand
@@ -183,11 +183,11 @@ unsafe impl Sync for Certificate {}
 /// `scp`, configuration management, sealed bootstrap channel,
 /// etc.).
 ///
-/// That tradeoff is fine for the workflows this module targets —
+/// That tradeoff is fine for the workflows this module targets -
 /// test fixtures, small private deployments where one operator
 /// owns both the CA and the NAS provisioning, and quickstarts /
 /// demos. Anything bigger should plug in a real CA (Vault PKI,
-/// step-ca, AWS Private CA, smallstep, …) that supports CSRs.
+/// step-ca, AWS Private CA, smallstep, ...) that supports CSRs.
 ///
 /// # Hygiene
 ///
@@ -199,8 +199,8 @@ unsafe impl Sync for Certificate {}
 /// [`issue_client`]: CertificateAuthority::issue_client
 #[derive(Clone)]
 pub struct IssuedCertificate {
-    /// PEM-encoded chain: leaf followed by issuer CA. This is what
-    /// you feed to `TlsContext::server_chain_pem` and what RFC 6614
+    /// PEM-encoded chain: leaf followed by issuer CA. Pass this to
+    /// `TlsContext::server` as the certificate chain that RFC 6614
     /// peers expect on the wire.
     pub chain_pem: Vec<u8>,
     /// PKCS#8-encoded PEM private key for the subject (the NAS, or
@@ -225,31 +225,24 @@ impl std::fmt::Debug for IssuedCertificate {
 }
 
 impl IssuedCertificate {
-    /// PEM-encoded leaf certificate (a borrowed prefix of
+    /// Returns the PEM-encoded leaf certificate (a borrowed prefix of
     /// [`Self::chain_pem`]).
     #[must_use]
     pub fn cert_pem(&self) -> &[u8] {
         &self.chain_pem[..self.leaf_len]
     }
 
-    /// PEM-encoded issuer certificate (the CA portion of the chain).
+    /// Returns the PEM-encoded issuer certificate (the CA portion of the chain).
     #[must_use]
     pub fn issuer_pem(&self) -> &[u8] {
         &self.chain_pem[self.leaf_len..]
     }
 
-    /// Combined PEM bundle: private key followed by the full
-    /// certificate chain (leaf || issuer CA). This is the
-    /// "everything you need to be this peer" blob — the format
-    /// HAProxy, stunnel, Envoy, and most NAS firmwares accept as
-    /// a single file.
+    /// Returns a combined PEM bundle: private key followed by the full
+    /// certificate chain (`leaf || issuer CA`).
     ///
-    /// Key-first ordering matches the convention used by HAProxy
-    /// and stunnel; consumers that want cert-first can build it
-    /// themselves from [`Self::chain_pem`] and [`Self::key_pem`].
-    ///
-    /// Treat the returned bytes as secret material — they contain
-    /// the unencrypted private key.
+    /// Treat the returned bytes as secret material; they contain the
+    /// unencrypted private key.
     #[must_use]
     pub fn to_bundle_pem(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.key_pem.len() + self.chain_pem.len());
@@ -261,9 +254,7 @@ impl IssuedCertificate {
 
 /// A self-signed certificate authority and its private key.
 ///
-/// Hold on to this for the lifetime of your private PKI; it's the
-/// only thing that can issue or revoke certs against the trust
-/// anchor it represents.
+/// This module does not manage revocation or revocation records.
 pub struct CertificateAuthority {
     cert: Certificate,
     key: PrivateKey,
@@ -274,12 +265,12 @@ pub struct CertificateAuthority {
 // ============================================================================
 
 impl PrivateKey {
-    /// Generate a fresh private key.
+    /// Generates a fresh private key for `alg`.
     ///
     /// # Errors
     ///
     /// Returns [`TlsError::Ssl`] if the underlying `EVP_PKEY_keygen`
-    /// pipeline fails (entropy source error, OOM, …).
+    /// pipeline fails.
     pub fn generate(alg: KeyAlgorithm) -> Result<Self, TlsError> {
         let (id, set_param): (c_int, fn(*mut EVP_PKEY_CTX) -> c_int) = match alg {
             KeyAlgorithm::EcdsaP256 => (EVP_PKEY_EC, |ctx| {
@@ -324,7 +315,7 @@ impl PrivateKey {
         Ok(Self { pkey })
     }
 
-    /// Parse an unencrypted PEM-encoded private key (PKCS#8 or
+    /// Parses an unencrypted PEM-encoded private key (PKCS#8 or
     /// algorithm-specific PEM).
     ///
     /// # Errors
@@ -337,7 +328,7 @@ impl PrivateKey {
         })
     }
 
-    /// Encode this key as unencrypted PKCS#8 PEM.
+    /// Encodes this key as unencrypted PKCS#8 PEM.
     ///
     /// # Errors
     ///
@@ -352,7 +343,7 @@ impl PrivateKey {
 // ============================================================================
 
 impl Certificate {
-    /// Parse a PEM-encoded X.509 certificate.
+    /// Parses a PEM-encoded X.509 certificate.
     ///
     /// # Errors
     ///
@@ -364,7 +355,7 @@ impl Certificate {
         })
     }
 
-    /// Encode this certificate as PEM.
+    /// Encodes this certificate as PEM.
     ///
     /// # Errors
     ///
@@ -373,7 +364,7 @@ impl Certificate {
         self.cert.to_pem()
     }
 
-    /// DER-encoded bytes of the certificate.
+    /// Returns the DER-encoded bytes of the certificate.
     ///
     /// # Errors
     ///
@@ -382,20 +373,17 @@ impl Certificate {
         self.cert.to_der()
     }
 
-    /// Subject DN rendered as the OpenSSL one-line text
-    /// representation (`/CN=foo/O=bar`). Returns an empty string
-    /// if the cert has no Subject DN.
+    /// Returns the Subject DN rendered in OpenSSL one-line format
+    /// (`/CN=foo/O=bar`), or an empty string if absent.
     ///
-    /// **Diagnostic use only** — see
+    /// **Diagnostic use only**; see
     /// [`crate::tls::PeerCertificate::subject_display`].
     #[must_use]
     pub fn subject_display(&self) -> String {
         self.cert.subject_display()
     }
 
-    /// SHA-256 hash of the SubjectPublicKeyInfo, the canonical
-    /// "SPKI pin" used by RadSec deployments to bind a peer to a
-    /// specific key (independent of the issuer / chain).
+    /// Computes the SHA-256 hash of the SubjectPublicKeyInfo (SPKI pin).
     ///
     /// # Errors
     ///
@@ -415,7 +403,7 @@ const CA_VALIDITY_SECS: c_long = 10 * 365 * 24 * 60 * 60;
 const LEAF_VALIDITY_SECS: c_long = 2 * 365 * 24 * 60 * 60;
 
 impl CertificateAuthority {
-    /// Generate a fresh ECDSA P-256 key and build a self-signed CA
+    /// Generates a fresh ECDSA P-256 key and creates a self-signed CA
     /// certificate with `common_name` as both Subject and Issuer DN.
     ///
     /// # Errors
@@ -425,7 +413,7 @@ impl CertificateAuthority {
         Self::with_key(common_name, PrivateKey::generate(KeyAlgorithm::default())?)
     }
 
-    /// As [`Self::new`] but takes a caller-supplied private key.
+    /// Creates a self-signed CA certificate using a caller-supplied private key.
     ///
     /// # Errors
     ///
@@ -444,7 +432,7 @@ impl CertificateAuthority {
         Ok(Self { cert, key })
     }
 
-    /// Load a previously-issued CA cert + key from PEM.
+    /// Loads a previously issued CA certificate and private key from PEM.
     ///
     /// # Errors
     ///
@@ -455,12 +443,10 @@ impl CertificateAuthority {
         Ok(Self { cert, key })
     }
 
-    /// PEM-encoded CA certificate. This is the trust anchor you
-    /// distribute to peers as the `client_ca_pem` argument to
-    /// `TlsContext`.
+    /// Returns the PEM-encoded CA certificate (trust anchor).
     ///
-    /// Re-encodes from the in-memory `X509` on every call; cache
-    /// the result if you need to hand it out repeatedly.
+    /// Re-encodes from the in-memory `X509` on every call; cache the
+    /// result if distributing it repeatedly.
     ///
     /// # Errors
     ///
@@ -469,7 +455,7 @@ impl CertificateAuthority {
         self.cert.to_pem()
     }
 
-    /// PEM-encoded CA private key (unencrypted PKCS#8). Keep secret.
+    /// Returns the PEM-encoded CA private key (unencrypted PKCS#8).
     ///
     /// Re-encodes from the in-memory `EVP_PKEY` on every call.
     ///
@@ -481,14 +467,11 @@ impl CertificateAuthority {
         self.key.to_pem_pkcs8()
     }
 
-    /// Issue a server certificate (EKU `serverAuth`, KU
+    /// Issues a server certificate (EKU `serverAuth`, KU
     /// `digitalSignature + keyEncipherment`) suitable for a RadSec
     /// listener.
     ///
-    /// `sans` MUST be non-empty. Modern TLS verifiers ignore the
-    /// CN and require at least one SAN entry; this function
-    /// rejects an empty list rather than letting a broken cert
-    /// ship.
+    /// `sans` must be non-empty.
     ///
     /// # Errors
     ///
@@ -502,12 +485,12 @@ impl CertificateAuthority {
         self.issue(common_name, sans, Profile::Server)
     }
 
-    /// Issue a client certificate (EKU `clientAuth`, KU
+    /// Issues a client certificate (EKU `clientAuth`, KU
     /// `digitalSignature`) for a RadSec NAS.
     ///
     /// # Errors
     ///
-    /// As [`Self::issue_server`].
+    /// As for [`Self::issue_server`].
     pub fn issue_client(
         &self,
         common_name: &str,
@@ -583,7 +566,7 @@ fn build_cert(spec: &BuildSpec<'_>) -> Result<Certificate, TlsError> {
         return Err(TlsError::Ssl(pop_err("X509_set_version")));
     }
 
-    // Random 128-bit serial. RFC 5280 §4.1.2.2 wants unpredictability;
+    // Random 128-bit serial. RFC 5280 section 4.1.2.2 wants unpredictability;
     // CABF baselines mandate >= 64 bits of entropy. 128 is the
     // standard belt-and-braces value.
     set_random_serial(&cert)?;

@@ -11,7 +11,7 @@
 //!
 //! The library's [`Server`](radius_tokio::server::Server) is built
 //! on Tokio and spawns a fresh task per request, so its per-reply
-//! `PacketBuffer` allocation is structural — a task may be polled
+//! `PacketBuffer` allocation is structural - a task may be polled
 //! on a different worker thread between awaits, which makes
 //! `thread_local!` unsafe to hold across `.await`.
 //!
@@ -26,7 +26,7 @@
 //!   excessive.
 //!
 //! For those cases a plain `std::net::UdpSocket` + a worker thread
-//! per core is a perfectly reasonable shape — and `thread_local!`
+//! per core is a perfectly reasonable shape - and `thread_local!`
 //! is then the natural place to park a reusable max-size buffer.
 //!
 //! ## What this example demonstrates
@@ -37,8 +37,8 @@
 //!    cell on every subsequent send. After the first packet,
 //!    **steady-state allocation count is zero** for the codec layer.
 //! 2. The buffer flows through the round trip:
-//!    `take → reset → from_buffer → add_attribute → seal_for →
-//!    send_to → put back`. The `seal_for` API hands the buffer
+//!    `take -> reset -> from_buffer -> add_attribute -> seal_for ->
+//!    send_to -> put back`. The `seal_for` API hands the buffer
 //!    back, so we never lose ownership.
 //! 3. A small load-generator thread fires `REQUESTS` Access-Requests
 //!    at the responder, asserts each Access-Accept is well-formed
@@ -88,7 +88,7 @@ thread_local! {
 /// call.
 ///
 /// Returns `Ok(())` on send, `Err` on socket failure or malformed
-/// request. Drops malformed inputs silently per RFC 2865 §3 — the
+/// request. Drops malformed inputs silently per RFC 2865 section 3 - the
 /// caller can ignore the error and keep serving.
 fn respond(socket: &UdpSocket, request_bytes: &[u8], src: SocketAddr) -> std::io::Result<()> {
     // Validate the request enough to extract identifier + auth. Real
@@ -123,14 +123,14 @@ fn respond(socket: &UdpSocket, request_bytes: &[u8], src: SocketAddr) -> std::io
             .expect("fits");
 
         // Seal hands the buffer back. Send the wire bytes
-        // synchronously — we are on a dedicated worker thread, so
+        // synchronously - we are on a dedicated worker thread, so
         // blocking here is fine and avoids a copy out of the
         // buffer.
         let sealed = reply.seal_for(&req_auth, SECRET);
         let send_result = socket.send_to(sealed.as_bytes(), src);
 
         // Park the buffer back in the thread-local for the next
-        // request, regardless of whether the send succeeded — the
+        // request, regardless of whether the send succeeded - the
         // allocation is reusable either way.
         *cell.borrow_mut() = Some(sealed);
 
@@ -141,7 +141,7 @@ fn respond(socket: &UdpSocket, request_bytes: &[u8], src: SocketAddr) -> std::io
 /// Worker thread: read a datagram, build + send the reply, repeat.
 #[allow(clippy::needless_pass_by_value)] // worker owns its socket + stop handle
 fn run_worker(socket: UdpSocket, stop: Arc<AtomicBool>) {
-    // The receive buffer is also reused — but it's a `Vec<u8>` on
+    // The receive buffer is also reused - but it's a `Vec<u8>` on
     // the worker's stack frame, not in thread-local storage, since
     // it never escapes this function.
     let mut recv = vec![0u8; MAX_PACKET_LEN];

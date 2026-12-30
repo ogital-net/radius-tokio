@@ -1,6 +1,6 @@
 //! Per-source request deduplication and reply retransmit cache.
 //!
-//! RFC 5080 §2.2.2 requires a RADIUS server to detect duplicate
+//! RFC 5080 section 2.2.2 requires a RADIUS server to detect duplicate
 //! requests (same NAS retransmitting because it didn't see our reply
 //! in time) and resend the cached reply rather than re-running the
 //! handler. The cache key is the four-tuple `(src, code, identifier,
@@ -40,7 +40,7 @@ pub(crate) const DEFAULT_DEDUP_BYTES: usize = 64 * 1024 * 1024;
 const ENTRY_COST: usize = 320;
 pub(crate) const MAX_REPLY_COST: usize = ENTRY_COST + MAX_PACKET_LEN;
 
-/// The four-tuple a RADIUS dedup cache keys on (RFC 5080 §2.2.2).
+/// The four-tuple a RADIUS dedup cache keys on (RFC 5080 section 2.2.2).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Key {
     pub src: SocketAddr,
@@ -297,7 +297,7 @@ impl DedupCache {
 
     /// Look up a cached reply. Returns `None` on miss or expiry.
     ///
-    /// On a hit the returned handle is a cheap [`Arc`] clone — no
+    /// On a hit the returned handle is a cheap [`Arc`] clone - no
     /// allocation, no copy of the reply bytes.
     pub(crate) fn lookup(&self, key: &Key) -> Option<Arc<[u8]>> {
         if self.ttl.is_zero() {
@@ -306,7 +306,7 @@ impl DedupCache {
         let idx = Self::shard_for(key);
         // Lock-poison recovery: we own the data, a poisoned lock just
         // means a previous holder panicked. The cache is best-effort
-        // anyway — fall back to the inner data.
+        // anyway - fall back to the inner data.
         let mut shard = self.shards[idx]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

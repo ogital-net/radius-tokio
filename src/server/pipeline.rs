@@ -9,7 +9,7 @@
 //!    (Accounting / CoA / Disconnect zeroed-request scheme;
 //!    Access-Request is implicitly checked by the
 //!    Message-Authenticator and the response auth on the reply).
-//! 3. Verify the Message-Authenticator (RFC 3579 §3.2), honouring
+//! 3. Verify the Message-Authenticator (RFC 3579 section 3.2), honoring
 //!    the per-client strict / legacy policy.
 //! 4. Consult the dedup / retransmit cache. On a hit, replay the
 //!    cached reply byte-for-byte.
@@ -17,17 +17,17 @@
 //!    reply, insert into the cache, and hand the bytes back to the
 //!    transport.
 //!
-//! This module owns steps 1–5 as two pure functions:
+//! This module owns steps 1-5 as two pure functions:
 //!
-//! * [`validate`] performs steps 1–3 and returns a [`Validated`]
+//! * [`validate`] performs steps 1-3 and returns a [`Validated`]
 //!   verdict. It does **no** I/O, **no** tracing, and **no**
 //!   allocation beyond what the codec internally needs.
-//! * [`dispatch_validated`] performs steps 4–5 and returns a
+//! * [`dispatch_validated`] performs steps 4-5 and returns a
 //!   [`Dispatched`] action describing what the transport should
 //!   send back.
 //!
 //! Each transport remains responsible for its own tracing strings
-//! (UDP uses `event = "drop"` / `"dedup_hit"` / …, RadSec prefixes
+//! (UDP uses `event = "drop"` / `"dedup_hit"` / ..., RadSec prefixes
 //! the same names with `radsec_`) and for its own drop-vs-teardown
 //! policy. UDP silently drops on every error verdict; RadSec
 //! converts an authentication failure into a connection teardown
@@ -53,8 +53,8 @@ use super::status::{self, StatusServerPolicy, StatusTransport};
 /// Verdict produced by [`validate`].
 ///
 /// The error variants carry only the minimum context needed to
-/// emit a meaningful drop event — the caller adds transport-specific
-/// fields (source address, client id, …).
+/// emit a meaningful drop event - the caller adds transport-specific
+/// fields (source address, client id, ...).
 pub(crate) enum Validated<'a> {
     /// Header parsed and every authenticator check passed.
     Ok { header: Header, attrs: &'a [u8] },
@@ -89,11 +89,11 @@ pub(crate) fn validate<'a>(packet: &'a [u8], client: &Client) -> Validated<'a> {
     match message_authenticator::verify(packet, &substitute, client.secret()) {
         Verification::Valid => {}
         Verification::Absent => {
-            // RFC 5080 §2.2.2 / RFC 3579 §3.2: Access-Request packets
+            // RFC 5080 section 2.2.2 / RFC 3579 section 3.2: Access-Request packets
             // must carry Message-Authenticator under the strict policy
-            // (default — see [`Client::require_message_authenticator`]).
-            // RFC 5997 §6: Status-Server packets MUST carry it,
-            // unconditionally — the per-client legacy opt-out does
+            // (default - see [`Client::require_message_authenticator`]).
+            // RFC 5997 section 6: Status-Server packets MUST carry it,
+            // unconditionally - the per-client legacy opt-out does
             // not apply.
             // Accounting-Request / CoA-Request / Disconnect-Request
             // are exempt: they authenticate via the Request
@@ -134,13 +134,13 @@ pub(crate) fn validate<'a>(packet: &'a [u8], client: &Client) -> Validated<'a> {
 /// `MD5(packet-with-zeros || secret)` and compare.
 pub(crate) fn verify_request_authenticator(code: Code, packet: &[u8], secret: &[u8]) -> bool {
     match code {
-        // Accounting-Request (RFC 2866 §3), CoA-Request /
+        // Accounting-Request (RFC 2866 section 3), CoA-Request /
         // Disconnect-Request (RFC 5176): authenticator is
-        // MD5(packet-with-zeros || secret) — verify in place.
+        // MD5(packet-with-zeros || secret) - verify in place.
         Code::ACCOUNTING_REQUEST | Code::COA_REQUEST | Code::DISCONNECT_REQUEST => {
             authenticator::verify_zeroed_request(packet, secret)
         }
-        // Access-Request (RFC 2865 §3) carries a random authenticator;
+        // Access-Request (RFC 2865 section 3) carries a random authenticator;
         // its integrity is bound by the Message-Authenticator (when
         // present) and by the response auth on the reply.
         // Status-Server / Status-Client follow the same shape; defer
@@ -158,7 +158,7 @@ pub(crate) fn verify_request_authenticator(code: Code, packet: &[u8], secret: &[
 ///   substitute the wire bytes back in.
 /// * Accounting-Request / CoA-Request / Disconnect-Request derive
 ///   the Authenticator from the rest of the packet, so the NAS
-///   computed M-A *before* the Authenticator existed — with the
+///   computed M-A *before* the Authenticator existed - with the
 ///   field treated as 16 zero octets. The verifier must do the same.
 pub(crate) fn ma_substitute(code: Code, header_auth: &[u8; 16]) -> [u8; 16] {
     match code {
@@ -173,10 +173,10 @@ pub(crate) fn ma_substitute(code: Code, header_auth: &[u8; 16]) -> [u8; 16] {
 /// Status-Server probes without dispatching to the consumer's
 /// [`Handler`].
 pub(crate) struct StatusServerContext<'a> {
-    /// Role of the listener that received the probe — determines
-    /// the reply code per RFC 5997 §6.
+    /// Role of the listener that received the probe - determines
+    /// the reply code per RFC 5997 section 6.
     pub role: ListenerRole,
-    /// Transport the probe arrived on — surfaced to a custom
+    /// Transport the probe arrived on - surfaced to a custom
     /// [`StatusResponder`](super::status::StatusResponder).
     pub transport: StatusTransport,
     /// Server-wide Status-Server policy.
@@ -186,7 +186,7 @@ pub(crate) struct StatusServerContext<'a> {
 /// Action returned by [`dispatch_validated`]. The transport reads
 /// off this enum to decide what (if anything) to put on the wire.
 pub(crate) enum Dispatched {
-    /// Dedup-cache hit — write these bytes back unchanged. Already
+    /// Dedup-cache hit - write these bytes back unchanged. Already
     /// in the cache; no re-insert needed.
     Replay {
         bytes: Arc<[u8]>,
@@ -225,7 +225,7 @@ pub(crate) enum Dispatched {
     StatusServerDisabled {
         identifier: u8,
     },
-    /// Preserving inbound `Proxy-State` attributes (RFC 2865 §5.33)
+    /// Preserving inbound `Proxy-State` attributes (RFC 2865 section 5.33)
     /// failed (either because the request attributes were malformed
     /// or appending them exceeded the 4096-byte packet limit).
     ProxyStateError {
@@ -251,8 +251,8 @@ impl Dispatched {
     }
 }
 
-/// Echo every inbound `Proxy-State` attribute (RFC 2865 §2.3 / §5.33,
-/// RFC 5997 §4.2) onto `reply` unmodified and in the original order.
+/// Echo every inbound `Proxy-State` attribute (RFC 2865 section 2.3 / section 5.33,
+/// RFC 5997 section 4.2) onto `reply` unmodified and in the original order.
 fn preserve_proxy_state(attrs: &[u8], reply: &mut Reply) -> bool {
     for attr in attributes::iter(attrs) {
         let Ok(attr) = attr else {
@@ -310,7 +310,7 @@ pub(crate) async fn dispatch_validated<H: Handler>(
     };
 
     // Status-Server short-circuit (RFC 5997). Built-in responder
-    // runs inline — no handler dispatch — so a keepalive flood can
+    // runs inline - no handler dispatch - so a keepalive flood can
     // never queue behind application logic. The reply is cached
     // for retransmit just like any other reply.
     if header.code == Code::STATUS_SERVER {
@@ -349,7 +349,7 @@ pub(crate) async fn dispatch_validated<H: Handler>(
             }
         }
         // `StatusServerPolicy::ForwardToHandler` (or no status
-        // context) — fall through to handler dispatch so the
+        // context) - fall through to handler dispatch so the
         // consumer can handle Status-Server probes directly.
     }
 
@@ -421,7 +421,7 @@ mod tests {
     #[test]
     fn validate_reports_malformed_header_for_short_packet() {
         let client = Client::new(b"shared".as_slice());
-        // 3 bytes — well below the 20-byte header floor.
+        // 3 bytes - well below the 20-byte header floor.
         match validate(&[1u8, 2, 3], &client) {
             Validated::MalformedHeader(_) => {}
             _ => panic!("expected MalformedHeader verdict"),

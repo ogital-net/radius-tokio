@@ -5,19 +5,19 @@
 //! EAP authentications span many `Access-Request` / `Access-Challenge`
 //! round trips, but RADIUS itself is stateless: each request lands
 //! on whatever worker the server dispatches it to. The standard
-//! glue is the `State` attribute (RFC 2865 §5.24) — the server mints
+//! glue is the `State` attribute (RFC 2865 section 5.24) - the server mints
 //! an opaque token, sticks it on the challenge, and the NAS echoes
 //! it on the follow-up request. The handler keys per-session state
 //! off that token.
 //!
 //! This module provides:
 //!
-//! * [`SessionId`] — a 16-byte opaque token, randomly minted, that
+//! * [`SessionId`] - a 16-byte opaque token, randomly minted, that
 //!   doubles as the `State` attribute value on the wire.
-//! * [`Session`] — the in-memory record: the method state machine,
+//! * [`Session`] - the in-memory record: the method state machine,
 //!   the next EAP identifier, the peer's claimed identity, and
 //!   whatever the handler needs to remember.
-//! * [`SessionStore`] — async storage trait. The default
+//! * [`SessionStore`] - async storage trait. The default
 //!   [`InMemorySessionStore`] is a tokio `Mutex<HashMap>` that's
 //!   adequate for single-process deployments; replace with a Redis
 //!   / DynamoDB-backed impl for HA.
@@ -45,15 +45,14 @@ impl SessionId {
     /// Length of [`SessionId`] in bytes.
     pub const LEN: usize = 16;
 
-    /// Try to interpret a raw `State` attribute value as a session
-    /// id. Returns `None` if the slice is the wrong length.
+    /// Interprets a raw `State` attribute value as a [`SessionId`], returning
+    /// `None` if `bytes.len() != Self::LEN`.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         <[u8; Self::LEN]>::try_from(bytes).ok().map(Self)
     }
 
-    /// Borrow the underlying bytes for direct use as a `State`
-    /// attribute value.
+    /// Borrows the underlying bytes for use as a `State` attribute value.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; Self::LEN] {
         &self.0
@@ -63,7 +62,7 @@ impl SessionId {
 /// Per-session record. Owned by the [`SessionStore`].
 ///
 /// `M` is the concrete [`EapMethod`] implementation the
-/// authenticator selected for this session — pinned at session
+/// authenticator selected for this session - pinned at session
 /// creation time and not changed thereafter (EAP method
 /// renegotiation via `Nak` is handled by the handler adapter
 /// before the session is committed to the store).
@@ -72,18 +71,18 @@ pub struct Session<M: EapMethod> {
     pub method: M,
     /// EAP `Identifier` byte to use on the *next* server-issued
     /// `EAP-Request`. The handler adapter increments this after
-    /// every emit; per RFC 3748 §4.1 the value must change between
+    /// every emit; per RFC 3748 section 4.1 the value must change between
     /// consecutive requests so the peer can pair its response with
     /// the right outstanding request.
     pub next_eap_id: u8,
     /// EAP `Identifier` byte of the currently outstanding
-    /// server-issued `EAP-Request`, if any. Per RFC 3748 §4.1, an
+    /// server-issued `EAP-Request`, if any. Per RFC 3748 section 4.1, an
     /// inbound `EAP-Response` whose Identifier does not match this
     /// value is silently discarded without advancing or retiring
     /// the session.
     pub expected_eap_id: Option<u8>,
     /// Identity the peer asserted in `EAP-Response/Identity`, if
-    /// the handler captured it. Surfaced verbatim — the handler
+    /// the handler captured it. Surfaced verbatim - the handler
     /// doesn't try to normalize it.
     pub peer_identity: Option<Vec<u8>>,
     /// EAP `Type` bytes of methods already offered to this peer on
@@ -95,9 +94,8 @@ pub struct Session<M: EapMethod> {
 }
 
 impl<M: EapMethod> Session<M> {
-    /// Build a new record around a freshly-created method state
-    /// machine. The first server-issued EAP packet should use
-    /// identifier `1` (chosen by [`Session::new`]).
+    /// Creates a new session record around `method` with `next_eap_id`
+    /// initialized to `1`.
     pub fn new(method: M) -> Self {
         Self {
             method,
@@ -108,9 +106,7 @@ impl<M: EapMethod> Session<M> {
         }
     }
 
-    /// Allocate the next EAP identifier and advance the counter
-    /// (wrapping at 256). The returned byte is what the handler
-    /// stamps on the outbound `EAP-Request`.
+    /// Allocates the next EAP identifier and advances the wrapping counter.
     pub fn allocate_eap_id(&mut self) -> u8 {
         let id = self.next_eap_id;
         self.next_eap_id = self.next_eap_id.wrapping_add(1);
@@ -133,20 +129,15 @@ pub trait SessionStore: Send + Sync + 'static {
     /// Method state-machine type stored in this store.
     type Method: EapMethod;
 
-    /// Insert a fresh session keyed by `id`. Replaces any existing
-    /// entry with the same id (which would only happen if the
-    /// caller's [`SessionId`] minter returned a collision — vanishingly
-    /// unlikely at 128 bits).
+    /// Inserts `session` keyed by `id`, replacing any existing entry with the
+    /// same identifier.
     fn insert(
         &self,
         id: SessionId,
         session: Session<Self::Method>,
     ) -> impl std::future::Future<Output = ()> + Send;
 
-    /// Remove and return the session for `id`, if present. The
-    /// handler adapter takes the session out for the duration of a
-    /// request and re-inserts it on completion (or drops it on
-    /// terminal Success/Failure).
+    /// Removes and returns the session for `id`, if present.
     fn take(
         &self,
         id: SessionId,
@@ -157,7 +148,7 @@ pub trait SessionStore: Send + Sync + 'static {
 ///
 /// Adequate for single-process deployments where the same RADIUS
 /// listener handles every request in a session. For HA / multi-process
-/// deployments use an out-of-process store (Redis, `DynamoDB`, …) so
+/// deployments use an out-of-process store (Redis, `DynamoDB`, ...) so
 /// any worker can serve any session.
 ///
 /// Sessions expire after two idle minutes by default, with at most
@@ -222,13 +213,15 @@ impl<M: EapMethod> Default for InMemorySessionStore<M> {
 }
 
 impl<M: EapMethod> InMemorySessionStore<M> {
-    /// Build an empty in-memory store.
+    /// Creates an empty store with default limits (120 s idle timeout, 4096
+    /// sessions).
     #[must_use]
     pub fn new() -> Self {
         Self::with_limits(Duration::from_secs(120), 4096)
     }
 
-    /// Build a store with an idle timeout and a hard session limit.
+    /// Creates a store with an explicit idle timeout and hard session limit.
+    ///
     /// Reinserting a session after a round refreshes its idle timeout.
     ///
     /// # Panics

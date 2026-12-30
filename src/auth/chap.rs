@@ -1,9 +1,9 @@
-//! CHAP (`CHAP-Password`) verification — RFC 2865 §5.3 + RFC 1994.
+//! CHAP (`CHAP-Password`) verification - RFC 2865 section 5.3 + RFC 1994.
 //!
 //! The NAS computes `MD5(chap_id || password || challenge)` and sends
 //! `CHAP-Password = chap_id || response_hash` (17 octets total). The
 //! challenge defaults to the Request Authenticator unless an explicit
-//! `CHAP-Challenge` (attribute 60) is present, per RFC 2865 §5.3.
+//! `CHAP-Challenge` (attribute 60) is present, per RFC 2865 section 5.3.
 //!
 //! No shared-secret obfuscation: the password is hashed directly. The
 //! shared secret on the [`Client`](crate::server::Client) is therefore
@@ -21,7 +21,7 @@ use super::VerifyOutcome;
 /// Wire length of `CHAP-Password`: 1 byte CHAP-ID + 16 byte response.
 const CHAP_PASSWORD_LEN: usize = 1 + 16;
 
-/// Verify a CHAP credential against an expected cleartext password.
+/// Verifies a CHAP credential against an expected cleartext password.
 ///
 /// Returns:
 ///
@@ -51,7 +51,7 @@ pub fn verify(
     let response = &value[1..];
 
     // Challenge: explicit CHAP-Challenge attribute if present, else
-    // the Request Authenticator (RFC 2865 §5.3).
+    // the Request Authenticator (RFC 2865 section 5.3).
     let challenge_attr = request.first_raw(CHAP_CHALLENGE_TYPE)?;
     let challenge: &[u8] = match &challenge_attr {
         Some(a) => a.value(),

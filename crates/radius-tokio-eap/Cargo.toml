@@ -19,7 +19,7 @@ include = [
 ]
 
 [features]
-# No default features — methods are opt-in so downstreams that only
+# No default features - methods are opt-in so downstreams that only
 # need the auth primitives in `radius-tokio` core pay nothing for
 # this crate's wire drivers. The TLS-tunnelled methods all pull
 # `radius-tokio/tls` because they rely on `TlsContext` /
@@ -27,8 +27,8 @@ include = [
 # no extra dependencies.
 default = []
 
-# EAP-MD5-Challenge (RFC 3748 §5.4). Bare, untunneled. No MSK / no
-# mutual auth — fine for low-stakes wired 802.1X and as a codec
+# EAP-MD5-Challenge (RFC 3748 section 5.4). Bare, untunneled. No MSK / no
+# mutual auth - fine for low-stakes wired 802.1X and as a codec
 # regression target; use a TLS-tunnelled method for WPA2/3 Enterprise.
 eap-md5 = []
 
@@ -39,7 +39,7 @@ eap-md5 = []
 eap-mschapv2 = []
 
 # EAP-TLS (RFC 5216 / RFC 9190). Server-authenticated or mutually
-# authenticated TLS session whose exporter output (RFC 5705 §4)
+# authenticated TLS session whose exporter output (RFC 5705 section 4)
 # becomes the MSK.
 eap-tls = ["radius-tokio/tls"]
 
@@ -57,7 +57,7 @@ all-methods = ["eap-md5", "eap-mschapv2", "eap-tls", "peap", "eap-ttls"]
 
 # Emit structured `tracing` events for session lifecycle, method
 # dispatch decisions, reassembly state, and TLS-tunnel handshake
-# completion. Off by default — enabling it pulls in `tracing` and
+# completion. Off by default - enabling it pulls in `tracing` and
 # wires a `target = "radius_tokio_eap"` per call site so consumers
 # can filter the EAP crate independently of the core RADIUS one.
 tracing = ["dep:tracing"]

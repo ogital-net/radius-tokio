@@ -2,7 +2,7 @@
 //!
 //! SHA-1 is not recommended for new cryptographic uses. Its inclusion
 //! here is limited to the MS-CHAPv2 wire format (RFC 2759) where the
-//! `ChallengeHash` (§8.2) and `GenerateAuthenticatorResponse` (§8.7)
+//! `ChallengeHash` (section 8.2) and `GenerateAuthenticatorResponse` (section 8.7)
 //! functions mandate it.
 //!
 //! Only the incremental streaming API is exposed; one-shot and
@@ -70,7 +70,7 @@ impl Sha1 {
 mod tests {
     use super::*;
 
-    // FIPS PUB 180-1 / RFC 3174 §7.3 known-answer vectors.
+    // FIPS PUB 180-1 / RFC 3174 section 7.3 known-answer vectors.
     const VECTORS: &[(&[u8], &str)] = &[
         (b"abc", "a9993e364706816aba3e25717850c26c9cd0d89d"),
         (
@@ -118,7 +118,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // ChallengeHash — RFC 2759 §9.2 known-answer test.
+    // ChallengeHash - RFC 2759 section 9.2 known-answer test.
     //
     //   PeerChallenge         = 21 40 23 24 25 5E 26 2A 28 29 5F 2B 3A 33 7C 7E
     //   AuthenticatorChallenge= 5B 5D 7C 7D 7B 3F 2F 3E 3C 2C 60 21 32 26 26 28

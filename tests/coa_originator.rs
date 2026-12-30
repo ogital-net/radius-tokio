@@ -71,9 +71,9 @@ async fn spawn_mock_nas(
                     let datagram = &buf[..len];
 
                     // Validate the request: zeroed-request authenticator
-                    // and Message-Authenticator (RFC 5176 §3.1). For
+                    // and Message-Authenticator (RFC 5176 section 3.1). For
                     // CoA / Disconnect the M-A formula treats the
-                    // Authenticator field as 16 zero octets — see the
+                    // Authenticator field as 16 zero octets - see the
                     // matching note in `src/server/udp.rs`.
                     if !authenticator::verify_zeroed_request(datagram, &secret) {
                         continue;
@@ -179,7 +179,7 @@ async fn coa_request_round_trip_ack() {
         .expect("ack");
 
     assert!(matches!(outcome, CoaOutcome::Ack { .. }));
-    assert_eq!(ids.lock().await.len(), 1, "single send → one identifier");
+    assert_eq!(ids.lock().await.len(), 1, "single send -> one identifier");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -235,7 +235,7 @@ async fn retransmits_on_packet_loss_then_succeeds() {
         .expect("ack after retries");
 
     assert!(matches!(outcome, CoaOutcome::Ack { .. }));
-    // Same identifier on every retransmit (RFC 5080 §2.2.1) — so
+    // Same identifier on every retransmit (RFC 5080 section 2.2.1) - so
     // even after three transmissions the NAS sees exactly one ID.
     assert_eq!(
         ids.lock().await.len(),

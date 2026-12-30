@@ -14,7 +14,7 @@ use radius_tokio::message_authenticator;
 /// 16-byte authenticator is fixed; this is a static fixture, not a
 /// security-bearing artifact.
 fn build_access_request() -> Vec<u8> {
-    // Attributes (RFC 2865 §5).
+    // Attributes (RFC 2865 section 5).
     const USER_NAME: u8 = 1;
     const NAS_IP_ADDRESS: u8 = 4;
     const NAS_PORT: u8 = 5;
@@ -81,7 +81,7 @@ fn bench_decode(c: &mut Criterion) {
     c.bench_function("decode/find_first_typed", |b| {
         let (_h, attrs) = Header::parse(&pkt).unwrap();
         b.iter(|| {
-            // Walk to find User-Name (type 1) — first attribute.
+            // Walk to find User-Name (type 1) - first attribute.
             for slot in attributes::iter(black_box(attrs)) {
                 let raw = slot.unwrap();
                 if raw.attribute_type() == 1 {
@@ -95,7 +95,7 @@ fn bench_decode(c: &mut Criterion) {
     c.bench_function("decode/find_last_typed", |b| {
         let (_h, attrs) = Header::parse(&pkt).unwrap();
         b.iter(|| {
-            // Walk to find NAS-Identifier (type 32) — last RFC attr.
+            // Walk to find NAS-Identifier (type 32) - last RFC attr.
             for slot in attributes::iter(black_box(attrs)) {
                 let raw = slot.unwrap();
                 if raw.attribute_type() == 32 {

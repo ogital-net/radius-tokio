@@ -2,9 +2,9 @@
 //!
 //! Provides a tiny set of macros that expand to [`tracing`] events
 //! when the `tracing` Cargo feature is enabled and to nothing when it
-//! is not. Centralising the conditional compile keeps the call sites
+//! is not. Centralizing the conditional compile keeps the call sites
 //! free of `#[cfg(feature = "tracing")]` clutter and guarantees that
-//! the *off* configuration costs literally zero — every macro becomes
+//! the *off* configuration costs literally zero - every macro becomes
 //! an empty token sequence at parse time.
 //!
 //! # Why not call `tracing::event!` directly?
@@ -63,7 +63,7 @@ impl Level {
 /// the steady-state path: the embedding application is the one
 /// best placed to decide what is notable enough to surface and
 /// should emit its own INFO records ("radius server listening on
-/// …", "shutting down", etc.).
+/// ...", "shutting down", etc.).
 #[cfg(feature = "tracing")]
 #[allow(unused_macros)]
 macro_rules! info {
@@ -97,7 +97,7 @@ macro_rules! debug {
 }
 
 /// Emit a `WARN`-level event. Reserved for unexpected conditions
-/// the library cannot route back to a caller — e.g. a listener
+/// the library cannot route back to a caller - e.g. a listener
 /// task exiting with an error before the operator asked for
 /// shutdown. Per-packet drops driven by peer input are
 /// intentionally **not** WARN: on an open port they are routine,
@@ -134,7 +134,7 @@ macro_rules! trace {
 
 /// Open a span. Returns a `tracing::Span` when the feature is on, or
 /// `()` when off. Call sites use it as
-/// `let _enter = obs::span!(...).entered();` — the `.entered()`
+/// `let _enter = obs::span!(...).entered();` - the `.entered()`
 /// shim below preserves the same call shape in both configurations.
 #[cfg(feature = "tracing")]
 #[allow(unused_macros)]
@@ -264,7 +264,7 @@ macro_rules! gauge {
 /// these constants instead of a string literal, so a typo is caught
 /// at compile time and operators have a single place to consult when
 /// wiring up a dashboard. The string values are part of the
-/// observability contract — renaming any of them is a breaking change
+/// observability contract - renaming any of them is a breaking change
 /// for downstream metric scrapes.
 ///
 /// All names share the `radius_tokio.` prefix; tags / labels are
@@ -333,7 +333,7 @@ pub(crate) mod metrics {
     pub(crate) const COA_REQUESTS_SENT: &str = "radius_tokio.coa_requests_sent";
 
     /// Counter: CoA / Disconnect retransmissions (excluding the
-    /// initial send). Untagged — the retry path does not know the
+    /// initial send). Untagged - the retry path does not know the
     /// originating code at the point it ticks.
     pub(crate) const COA_RETRANSMITS: &str = "radius_tokio.coa_retransmits";
 

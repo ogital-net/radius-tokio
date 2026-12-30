@@ -5,13 +5,12 @@
 //! [`Reply`] for the server to seal and send, or [`HandlerResult::Drop`]
 //! for an intentional silent discard.
 //!
-//! The handler never touches sockets, secrets, or authenticators —
-//! the surrounding server pipeline owns those. It also never sees an
-//! unauthenticated packet: by the time `handle` is called, the source
-//! has been resolved to a [`Client`], the Request Authenticator (for
-//! `Accounting` / `CoA` / `Disconnect`) and any Message-Authenticator have
-//! been verified, and any reply will be sealed against the same
-//! shared secret.
+//! The handler has no direct transport access, but it can inspect the
+//! request authenticator and client record. By the time `handle` is called,
+//! the source has been resolved to a [`Client`], the Request Authenticator
+//! (for `Accounting` / `CoA` / `Disconnect`) and any Message-Authenticator
+//! have been verified, and any reply will be sealed against the same shared
+//! secret by the server pipeline.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -27,12 +26,12 @@ use super::client::Client;
 #[derive(Debug)]
 pub enum HandlerResult {
     /// Send the supplied reply (after the server echoes any inbound
-    /// `Proxy-State` attributes per RFC 2865 §5.33 and seals it with
+    /// `Proxy-State` attributes per RFC 2865 section 5.33 and seals it with
     /// the matching request's Authenticator and the client's shared
     /// secret).
     Reply(Reply),
-    /// Intentional silent discard — no reply is generated. RFC 2865 §3
-    /// permits this for any malformed or unauthorised request; the
+    /// Intentional silent discard - no reply is generated. RFC 2865 section 3
+    /// permits this for any malformed or unauthorized request; the
     /// handler may also use it to rate-limit or to ignore unknown
     /// codes.
     Drop,
@@ -96,7 +95,7 @@ impl std::error::Error for HandlerError {
 /// Lifetime `'a` ties the view to the receive buffer that owns the
 /// packet bytes and to the resolved [`Client`] record. Handlers that
 /// need to retain anything past their `await` boundaries should copy
-/// it out — `Request` is deliberately not `Clone`.
+/// it out - `Request` is deliberately not `Clone`.
 #[derive(Debug)]
 pub struct Request<'a> {
     code: Code,
@@ -133,72 +132,57 @@ impl<'a> Request<'a> {
         }
     }
 
-    /// RADIUS code (Access-Request, Accounting-Request, …).
+    /// Returns the RADIUS packet code (`Access-Request`,
+    /// `Accounting-Request`, etc.).
     #[must_use]
     pub fn code(&self) -> Code {
         self.code
     }
 
-    /// Request Identifier — must be echoed in any reply.
+    /// Returns the request Identifier byte, which replies must echo.
     #[must_use]
     pub fn identifier(&self) -> u8 {
         self.identifier
     }
 
-    /// Request Authenticator. For Access-Request this is 16 random
-    /// bytes; for `Accounting` / `CoA` / `Disconnect` it is the verified
-    /// `MD5(packet || secret)` digest.
+    /// Returns the 16-byte Request Authenticator.
+    ///
+    /// For `Access-Request` this is 16 random bytes; for `Accounting`, `CoA`,
+    /// and `Disconnect` it is the verified `MD5(packet || secret)` digest.
     #[must_use]
     pub fn authenticator(&self) -> &[u8; 16] {
         &self.authenticator
     }
 
-    /// Resolved client metadata.
+    /// Returns the resolved [`Client`] record.
     #[must_use]
     pub fn client(&self) -> &Arc<Client> {
         self.client
     }
 
-    /// UDP source address (or peer address for `RadSec`).
-    ///
-    /// Mirrors FreeRADIUS's `%{Packet-SRC-IP-Address}` /
-    /// `%{Packet-SRC-Port}` pair — the address the NAS sent the
-    /// request from. Handlers can branch on this to apply
-    /// per-NAS policy (rate limits, VLAN steering, …) without
-    /// re-deriving it from the `Client` record.
+    /// Returns the UDP source address, or the peer address for `RadSec`.
     #[must_use]
     pub fn src(&self) -> SocketAddr {
         self.src
     }
 
-    /// Local socket address the request was received on — the
-    /// `bind()` address of the UDP listener or the `accept()`
-    /// local address of the RadSec TCP connection.
+    /// Returns the local socket address the request arrived on.
     ///
-    /// Mirrors FreeRADIUS's `%{Packet-DST-IP-Address}` /
-    /// `%{Packet-DST-Port}` pair. Useful for handlers that run
-    /// behind several listeners (e.g. one bind per VRF, one per
-    /// tenant VIP) and need to know which one fired without
-    /// threading separate `Handler` instances per listener.
-    ///
-    /// Note: for a UDP socket bound to a wildcard address
-    /// (`0.0.0.0` / `[::]`), this returns the wildcard, not the
-    /// concrete interface address the datagram actually arrived
-    /// on. Recovering the latter requires `IP_PKTINFO` /
-    /// `IPV6_RECVPKTINFO`, which the library does not yet enable.
+    /// For a UDP socket bound to a wildcard address (`0.0.0.0` or `[::]`),
+    /// returns the wildcard address rather than the destination interface
+    /// address (`IP_PKTINFO` / `IPV6_RECVPKTINFO` is not enabled).
     #[must_use]
     pub fn dst(&self) -> SocketAddr {
         self.dst
     }
 
-    /// Decode the `Acct-Status-Type` attribute (RFC 2866 §5.1) if
+    /// Decodes the `Acct-Status-Type` attribute (RFC 2866 section 5.1) if
     /// present and well-formed.
     ///
-    /// Returns `None` for non-accounting requests, for accounting
-    /// requests that omit the attribute, and for malformed values
-    /// (wrong length, attribute list parse error). Handlers that
-    /// want to distinguish "absent" from "malformed" should iterate
-    /// [`AttributesView::attributes_iter`] directly.
+    /// Returns `None` for non-accounting requests, accounting requests that
+    /// omit the attribute, or malformed values. Use
+    /// [`AttributesView::attributes_iter`] directly to distinguish absent
+    /// from malformed values.
     #[must_use]
     pub fn acct_status_type(&self) -> Option<super::accounting::AcctStatusType> {
         // Acct-Status-Type is a 4-byte big-endian integer (attribute 40).
@@ -214,49 +198,28 @@ impl<'a> Request<'a> {
         None
     }
 
-    /// Classify the request as a dynamic-authorization action
-    /// (RFC 5176).
+    /// Classifies the request as a dynamic-authorization action (RFC 5176).
     ///
     /// Returns `Some(CoaAction::Coa)` for `CoA-Request` (code 43),
-    /// `Some(CoaAction::Disconnect)` for `Disconnect-Request`
-    /// (code 40), and `None` for every other code. Lets a CoA
-    /// listener handler dispatch via a typed `match` instead of
-    /// integer-comparing [`Self::code`].
+    /// `Some(CoaAction::Disconnect)` for `Disconnect-Request` (code 40),
+    /// and `None` for every other code.
     #[must_use]
     pub fn coa_action(&self) -> Option<super::coa::CoaAction> {
         super::coa::CoaAction::from_code(self.code)
     }
 
-    /// Build a `CoA-ACK` / `Disconnect-ACK` reply for this request.
-    ///
-    /// Picks the reply code from the inbound packet code per
-    /// [`CoaAction::ack_code`](super::coa::CoaAction::ack_code).
-    /// Returns `None` if the request is not a CoA-Request or
-    /// Disconnect-Request.
+    /// Builds a `CoA-ACK` or `Disconnect-ACK` reply matching this request's
+    /// code, or returns `None` if this is not a dynamic-authorization request.
     #[must_use]
     pub fn coa_ack(&self) -> Option<Reply> {
         Some(self.reply(self.coa_action()?.ack_code()))
     }
 
-    /// Build a `CoA-NAK` / `Disconnect-NAK` reply for this request,
-    /// pre-populated with an `Error-Cause` (RFC 5176 §3.5)
-    /// explaining the rejection.
-    ///
-    /// Picks the reply code from the inbound packet code per
-    /// [`CoaAction::nak_code`](super::coa::CoaAction::nak_code).
-    /// Returns `None` if the request is not a CoA-Request or
-    /// Disconnect-Request. The `Error-Cause` attribute is appended
-    /// before the caller gets the [`Reply`]; further attributes
-    /// (`Reply-Message`, vendor diagnostics, …) can be added by the
-    /// handler in the usual fashion before sealing.
-    ///
-    /// # Panics
-    ///
-    /// Panics if appending the 6-byte `Error-Cause` attribute to a
-    /// freshly built [`Reply`] fails. The default capacity
-    /// guarantees room for it, so this branch is unreachable in
-    /// practice and indicates a corrupted buffer if it ever fires.
+    /// Builds a `CoA-NAK` or `Disconnect-NAK` reply pre-populated with
+    /// `Error-Cause` (RFC 5176 section 3.5), or returns `None` if this is
+    /// not a dynamic-authorization request.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)] // fresh Reply always fits 6-byte Error-Cause
     pub fn coa_nak(&self, cause: super::coa::ErrorCause) -> Option<Reply> {
         let action = self.coa_action()?;
         let mut reply = self.reply(action.nak_code());
@@ -270,42 +233,29 @@ impl<'a> Request<'a> {
         Some(reply)
     }
 
-    /// Build an unsealed [`Reply`] for the matching reply code,
-    /// pre-loaded with this request's Identifier.
+    /// Builds an unsealed [`Reply`] with `code` and this request's
+    /// Identifier.
     ///
-    /// The underlying buffer is sized via [`Reply::new`], which uses
-    /// the codec's `DEFAULT_CAPACITY` (512 bytes) — large
-    /// enough that typical Access-Accept / Accounting-Response /
-    /// CoA-ACK replies never trigger a reallocation while still
-    /// avoiding the full 4 KiB headroom the protocol allows. Reach
-    /// for [`reply_with_capacity`](Self::reply_with_capacity) when
-    /// the reply is known to be unusually large (EAP-Message
-    /// fragments) or unusually small.
+    /// Uses [`Reply::new`] (default 512-byte capacity). Use
+    /// [`reply_with_capacity`](Self::reply_with_capacity) when the reply size
+    /// is known to be much larger or smaller.
     #[must_use]
     pub fn reply(&self, code: Code) -> Reply {
         Reply::new(code, self.identifier)
     }
 
-    /// Like [`reply`](Self::reply) but lets the caller override the
-    /// initial buffer capacity. The hint is clamped to the protocol's
-    /// 20..=4096 range by [`Reply::with_capacity`].
+    /// Builds an unsealed [`Reply`] with an explicit initial buffer capacity
+    /// clamped to `20..=4096` by [`Reply::with_capacity`].
     #[must_use]
     pub fn reply_with_capacity(&self, code: Code, capacity: usize) -> Reply {
         Reply::with_capacity(code, self.identifier, capacity)
     }
 
-    /// Append a `Tunnel-Password` attribute (RFC 2868 §3.5) to `reply`,
-    /// using this request's authenticator and shared secret as the
-    /// encryption material.
+    /// Appends a `Tunnel-Password` attribute (RFC 2868 section 3.5) to
+    /// `reply`, encrypted with this request's authenticator and shared
+    /// secret.
     ///
-    /// This is a convenience wrapper around [`Reply::add_tunnel_password`]
-    /// that removes the need to thread `request.authenticator()` and
-    /// `request.client().secret()` through the call site:
-    ///
-    /// ```ignore
-    /// let mut reply = request.reply(Code::ACCESS_ACCEPT);
-    /// request.add_tunnel_password(&mut reply, 0x01, b"vlan42-psk")?;
-    /// ```
+    /// Convenience wrapper around [`Reply::add_tunnel_password`].
     ///
     /// # Errors
     ///
@@ -341,7 +291,7 @@ impl<'a> AttributesView<'a> for Request<'a> {
 ///
 /// ```toml
 /// [dev-dependencies]
-/// radius-tokio = { version = "…", features = ["test-util"] }
+/// radius-tokio = { version = "...", features = ["test-util"] }
 /// ```
 ///
 /// The helpers are also unconditionally available inside this
@@ -390,7 +340,7 @@ pub mod test_support {
     /// [`add_tlv`](Self::add_tlv) /
     /// [`add_vsa_tlv`](Self::add_vsa_tlv) /
     /// [`add_attribute`](Self::add_attribute) helpers, which encode
-    /// values through the same machinery the live encoder uses — so
+    /// values through the same machinery the live encoder uses - so
     /// callers don't need to hand-craft TLV bytes unless they want
     /// to. Call [`build`](Self::build) to materialize a [`Request`]
     /// borrowing from the builder's internal storage and the
@@ -412,9 +362,8 @@ pub mod test_support {
     }
 
     impl MockRequest {
-        /// Construct a builder with defaults suitable for an
-        /// Access-Request from `127.0.0.1:5000` to the standard
-        /// RADIUS auth port on `127.0.0.1`.
+        /// Creates a builder with defaults for an `Access-Request` from
+        /// `127.0.0.1:5000` to `127.0.0.1:1812`.
         #[must_use]
         pub fn new() -> Self {
             Self {
@@ -427,53 +376,48 @@ pub mod test_support {
             }
         }
 
-        /// Override the RADIUS code.
+        /// Sets the RADIUS packet code.
         #[must_use]
         pub fn code(mut self, code: Code) -> Self {
             self.code = code;
             self
         }
 
-        /// Override the request Identifier.
+        /// Sets the request Identifier byte.
         #[must_use]
         pub fn identifier(mut self, identifier: u8) -> Self {
             self.identifier = identifier;
             self
         }
 
-        /// Override the Request Authenticator. For Access-Request
-        /// this is the 16-byte random nonce the NAS chose; for
-        /// `Accounting` / `CoA` / `Disconnect` it is the
-        /// `MD5(packet || secret)` digest the server would normally
-        /// have verified.
+        /// Sets the 16-byte Request Authenticator.
         #[must_use]
         pub fn authenticator(mut self, authenticator: [u8; 16]) -> Self {
             self.authenticator = authenticator;
             self
         }
 
-        /// Override the UDP source address.
+        /// Sets the source socket address.
         #[must_use]
         pub fn src(mut self, src: SocketAddr) -> Self {
             self.src = src;
             self
         }
 
-        /// Override the local listener address the request arrived
-        /// on.
+        /// Sets the local destination listener address.
         #[must_use]
         pub fn dst(mut self, dst: SocketAddr) -> Self {
             self.dst = dst;
             self
         }
 
-        /// Append a top-level attribute by typed handle. Mirrors
-        /// [`crate::Reply::add`].
+        /// Appends a top-level attribute by typed handle.
+        ///
+        /// Mirrors [`crate::Reply::add`].
         ///
         /// # Errors
         ///
-        /// Forwards every [`CodecError`] surfaced by the encoder
-        /// (value too long, packet length budget exceeded, …).
+        /// Forwards any [`CodecError`] from the attribute encoder.
         pub fn add<T, V>(&mut self, attr: Attr<T>, value: V) -> Result<&mut Self, CodecError>
         where
             T: WireType,
@@ -483,12 +427,13 @@ pub mod test_support {
             Ok(self)
         }
 
-        /// Append a Vendor-Specific Attribute by typed handle.
+        /// Appends a Vendor-Specific Attribute by typed handle.
+        ///
         /// Mirrors [`crate::Reply::add_vsa`].
         ///
         /// # Errors
         ///
-        /// Forwards every [`CodecError`] surfaced by the encoder.
+        /// Forwards any [`CodecError`] from the attribute encoder.
         pub fn add_vsa<T, V>(&mut self, attr: VsaAttr<T>, value: V) -> Result<&mut Self, CodecError>
         where
             T: WireType,
@@ -498,13 +443,14 @@ pub mod test_support {
             Ok(self)
         }
 
-        /// Append a top-level TLV-typed parent attribute, building
-        /// its children inside the supplied closure. Mirrors
-        /// [`crate::Reply::add_tlv`].
+        /// Appends a top-level TLV-typed parent attribute, populating its
+        /// children via `build`.
+        ///
+        /// Mirrors [`crate::Reply::add_tlv`].
         ///
         /// # Errors
         ///
-        /// Forwards every [`CodecError`] surfaced by the encoder.
+        /// Forwards any [`CodecError`] from the attribute encoder.
         pub fn add_tlv<F>(&mut self, parent_type: u8, build: F) -> Result<&mut Self, CodecError>
         where
             F: FnOnce(&mut TlvWriter<'_>) -> Result<(), CodecError>,
@@ -513,13 +459,14 @@ pub mod test_support {
             Ok(self)
         }
 
-        /// Append a vendor-specific TLV-typed parent attribute,
-        /// building its children inside the supplied closure.
+        /// Appends a vendor-specific TLV-typed parent attribute, populating
+        /// its children via `build`.
+        ///
         /// Mirrors [`crate::Reply::add_vsa_tlv`].
         ///
         /// # Errors
         ///
-        /// Forwards every [`CodecError`] surfaced by the encoder.
+        /// Forwards any [`CodecError`] from the attribute encoder.
         pub fn add_vsa_tlv<F>(
             &mut self,
             vendor: u32,
@@ -533,22 +480,18 @@ pub mod test_support {
             Ok(self)
         }
 
-        /// Append a raw attribute by `(type, value)` bytes. Escape
-        /// hatch for tests that want to exercise malformed payloads
-        /// or attribute types without a typed handle.
+        /// Appends a raw `(typ, value)` attribute directly.
         ///
         /// # Errors
         ///
-        /// Forwards every [`CodecError`] surfaced by the encoder.
+        /// Forwards any [`CodecError`] from the attribute encoder.
         pub fn add_attribute(&mut self, typ: u8, value: &[u8]) -> Result<&mut Self, CodecError> {
             self.buf.add_attribute(typ, value)?;
             Ok(self)
         }
 
-        /// Materialize a [`Request`] borrowing from this builder's
-        /// internal attribute storage and the supplied [`Client`].
-        /// The returned view has the same lifetime constraints as
-        /// one produced by the live server pipeline.
+        /// Builds a [`Request`] borrowing from this builder's attribute
+        /// storage and `client`.
         #[must_use]
         pub fn build<'a>(&'a self, client: &'a Arc<Client>) -> Request<'a> {
             Request::new(
@@ -575,26 +518,22 @@ pub mod test_support {
 /// `Send + Sync + 'static` so the server can hold the handler in an
 /// `Arc` and dispatch from any worker task.
 pub trait Handler: Send + Sync + 'static {
-    /// Produce a [`HandlerResult`] for the given request.
+    /// Produces a [`HandlerResult`] for the given request.
     ///
     /// Where the returned future is polled depends on the transport:
     ///
     /// - **UDP**: each datagram is dispatched on a fresh
-    ///   `tokio::spawn`ed task, so handler futures run
-    ///   independently of the receive loop and of one another.
-    ///   Long handler latencies do not stall the socket.
-    /// - **`RadSec`**: frames within a single TLS connection are
-    ///   processed serially on the per-connection task (RADIUS
-    ///   request/response ordering on a stream is otherwise
-    ///   undefined). The accept loop is unaffected, but a slow
-    ///   handler will back-pressure subsequent frames on the same
-    ///   connection.
+    ///   `tokio::spawn`ed task, so handler futures run independently of the
+    ///   receive loop and of one another. Long handler latencies do not
+    ///   stall the socket.
+    /// - **`RadSec`**: frames within a single TLS connection run concurrently
+    ///   up to the configured per-connection limit. Replies are written as
+    ///   handlers complete, so they may not follow request order. When the
+    ///   limit is reached, the connection stops reading more frames until a
+    ///   handler completes.
     ///
-    /// In either case the returned future must be `Send`. CPU-bound
-    /// or blocking work should be offloaded with
-    /// [`tokio::task::spawn_blocking`] (or an explicit
-    /// `tokio::spawn` for fire-and-forget side effects) rather than
-    /// run inline.
+    /// In either case the returned future must be `Send`. Offload CPU-bound
+    /// or blocking work with [`tokio::task::spawn_blocking`].
     fn handle(&self, request: Request<'_>) -> impl Future<Output = HandlerResult> + Send;
 }
 
@@ -730,7 +669,7 @@ mod tests {
         );
     }
 
-    // ── HandlerError plumbing ───────────────────────────────────
+    // -- HandlerError plumbing -----------------------------------
 
     #[test]
     fn handler_error_from_string_and_str() {
@@ -758,7 +697,7 @@ mod tests {
         assert_eq!(e.to_string(), "application: boom");
     }
 
-    // ── Request accessor smoke tests ────────────────────────────
+    // -- Request accessor smoke tests ----------------------------
 
     fn make_request_with<'a>(client: &'a Arc<Client>, attrs: &'a [u8]) -> Request<'a> {
         Request::new(
@@ -891,7 +830,7 @@ mod tests {
         assert_eq!(req.eap_message(), b"abcd");
     }
 
-    // ── test_support::MockRequest ───────────────────────────────
+    // -- test_support::MockRequest -------------------------------
 
     #[test]
     fn mock_request_applies_overrides_and_defaults() {

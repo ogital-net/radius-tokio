@@ -4,12 +4,12 @@ This document records the **baseline** measurements that gate
 performance work in this crate. The targets the numbers below are
 measured against:
 
-- Access-Request decode + Access-Accept encode: < 2 µs steady state.
+- Access-Request decode + Access-Accept encode: < 2 us steady state.
 - Sustained throughput: > 200 k req/s on a modern x86 core with a
   no-op handler.
-- p99 added latency from the library (excluding handler): < 50 µs.
+- p99 added latency from the library (excluding handler): < 50 us.
 
-Numbers here are *reference points*, not budgets — use them as the
+Numbers here are *reference points*, not budgets - use them as the
 baseline a change must not regress against.
 
 ## Running the benches
@@ -25,7 +25,7 @@ cargo bench --locked --bench server_udp
 
 Criterion's full default cycle (warm-up + sample collection per case)
 takes ~10s/bench. The numbers below were captured with shortened
-settings — `--warm-up-time 1 --measurement-time 3 --sample-size 50` —
+settings - `--warm-up-time 1 --measurement-time 3 --sample-size 50` -
 to give a quick gate; cut over to the defaults for any change being
 considered for merge.
 
@@ -39,7 +39,7 @@ later comparisons are honest:
 | Date           | 2026-05-10                           |
 | Host           | dev container, ARM64                 |
 | OS             | Debian GNU/Linux 13 (trixie)         |
-| Rust           | per `rust-toolchain.toml`            |
+| Rust           | not recorded (MSRV 1.83)             |
 | Build profile  | `release` (Criterion default)        |
 
 Re-record this table on the machine you re-baseline from. Do *not*
@@ -47,7 +47,7 @@ publish numbers from a busy CI runner as the canonical baseline.
 
 ## Baseline (2026-05-10)
 
-### `codec_decode` — header parse + attribute walk
+### `codec_decode` - header parse + attribute walk
 
 Source: [benches/codec_decode.rs](benches/codec_decode.rs)
 (typical Access-Request: 8 RFC attributes + Message-Authenticator
@@ -62,12 +62,12 @@ slot; ~150 bytes).
 | `decode/message_authenticator_locate`      | 4.07 ns  |
 
 Notes:
-- `find_first_typed` is the User-Name slot (first attribute) — it's
+- `find_first_typed` is the User-Name slot (first attribute) - it's
   basically the iterator's `next()` plus a type compare.
-- `find_last_typed` walks all 8 attributes — useful as a worst-case
+- `find_last_typed` walks all 8 attributes - useful as a worst-case
   scan against the same packet.
 
-### `codec_encode` — build + seal a reply
+### `codec_encode` - build + seal a reply
 
 Source: [benches/codec_encode.rs](benches/codec_encode.rs).
 
@@ -82,7 +82,7 @@ MD5 (Response Authenticator) over the final packet bytes plus the
 shared secret. Even a minimal reply pays both round trips through
 `aws-lc-sys` for the two MD5 contexts.
 
-### `crypto_primitives` — HMAC-MD5 / MD5 throughput
+### `crypto_primitives` - HMAC-MD5 / MD5 throughput
 
 Source: [benches/crypto_primitives.rs](benches/crypto_primitives.rs).
 Measured against synthetic packets of varying length.
@@ -91,34 +91,34 @@ Measured against synthetic packets of varying length.
 |-------:|-------------------|-------------------|-------------------|
 | 64 B   | 409 ns / 149 MiB/s| 138 ns / 441 MiB/s| 142 ns / 430 MiB/s|
 | 256 B  | 606 ns / 403 MiB/s| 350 ns / 698 MiB/s| 356 ns / 686 MiB/s|
-| 1 KiB  | 1.43 µs / 685 MiB/s| 1.16 µs / 844 MiB/s| 1.18 µs / 829 MiB/s|
-| 4 KiB  | 4.81 µs / 812 MiB/s| 4.46 µs / 876 MiB/s| —                 |
+| 1 KiB  | 1.43 us / 685 MiB/s| 1.16 us / 844 MiB/s| 1.18 us / 829 MiB/s|
+| 4 KiB  | 4.81 us / 812 MiB/s| 4.46 us / 876 MiB/s| -                 |
 
 Asymptotic throughput plateaus near `aws-lc-sys`'s native MD5 speed.
 M-A compute carries an extra HMAC ipad/opad pass plus the per-slot
-zero-substitution walk, so its small-packet floor is ~3× the bare
+zero-substitution walk, so its small-packet floor is ~3x the bare
 MD5 path; the gap closes at larger packets.
 
-### `client_store` — `StaticClients` lookup
+### `client_store` - `StaticClients` lookup
 
 Source: [benches/client_store.rs](benches/client_store.rs).
-The historical baseline used a linear scan. Current host-only tables
-with at least 64 entries are indexed by address. Small or mixed CIDR
-tables retain insertion-order scans; in both cases the first match wins.
+The table below is the 2026-05-10 linear-scan baseline, retained for
+historical comparison. Current host-only tables with at least 64 entries
+are indexed by address. Small or mixed CIDR tables retain insertion-order
+scans; in both cases the first match wins.
 
-| Entries | Hit (last)    | Miss          |
-|--------:|---------------|---------------|
-| 10      | 6.7 ns        | 5.9 ns        |
-| 100     | 40.4 ns       | 39.7 ns       |
-| 1 000   | 407 ns        | 404 ns        |
-| 10 000  | 3.94 µs       | 4.04 µs       |
+| Entries | Linear hit (last) | Linear miss |
+|--------:|------------------:|------------:|
+| 10      | 6.7 ns            | 5.9 ns      |
+| 100     | 40.4 ns           | 39.7 ns     |
+| 1 000   | 407 ns            | 404 ns      |
+| 10 000  | 3.94 us           | 4.04 us     |
 
-At 10 k clients a worst-case lookup is **~4 µs**, which already
-crowds the per-packet "<50 µs added latency" budget if the rest of
-the pipeline runs at the numbers below. The follow-up landed in
-Phase 6 as `CachedStore<S>` (TTL + negative-cache + single-flight),
-which serves a warm hit in **~40 ns** and a warm miss in **~38 ns**
-regardless of inner table size:
+The current indexed 10,000-host result is recorded in the isolated
+comparisons below: 12.4 ns for the last hit and 8.9 ns for a miss. The
+`CachedStore<S>` wrapper adds TTL handling, a negative cache, and
+single-flight lookups. Its 2026-05-10 warm baseline was **~40 ns** for a
+hit and **~38 ns** for a miss, independent of the inner table size:
 
 | Cached lookup | Median |
 |---------------|--------|
@@ -128,17 +128,17 @@ regardless of inner table size:
 DB-backed stores should always sit behind `CachedStore`; the
 `examples/sqlite_clients.rs` example shows the pattern.
 
-### `roundtrip` — synchronous decode + verify + encode + seal
+### `roundtrip` - synchronous decode + verify + encode + seal
 
 Source: [benches/roundtrip.rs](benches/roundtrip.rs). No sockets, no
-task spawn — this is the codec/crypto floor of the UDP hot path.
+task spawn - this is the codec/crypto floor of the UDP hot path.
 
 | Bench                            | Median |
 |----------------------------------|--------|
 | `roundtrip/decode_and_verify`    | 404 ns |
 | `roundtrip/full_request_response`| 911 ns |
 
-≈1.10 M req/s on a single core in pure synchronous code. Real
+~1.10 M req/s on a single core in pure synchronous code. Real
 throughput will be lower once the UDP recv loop, dedup cache, task
 spawn, and consumer handler are folded back in; that delta is what
 the end-to-end UDP bench below quantifies.
@@ -154,25 +154,25 @@ hot path changed; deltas below are host-noise-bound (different
 background load on a shared container host than the 2026-05-09
 run) and well inside Criterion's reported variance.
 
-* Codec / crypto micro-benches: ±5 % across the board, no shape
+* Codec / crypto micro-benches: +/-5 % across the board, no shape
   changes. `crypto/message_authenticator_compute/64B` drifted from
-  377 → 409 ns (~8 %), the largest single move; everything else is
+  377 -> 409 ns (~8 %), the largest single move; everything else is
   within 3 %.
-* `roundtrip/full_request_response`: 860 → 911 ns (+6 %), in line
+* `roundtrip/full_request_response`: 860 -> 911 ns (+6 %), in line
   with the per-step crypto drift.
-* `client_store/static_lookup_*`: identical scaling, ±2 %.
-* End-to-end UDP latency **improved**: p99 42.4 µs → **37.0 µs**,
-  max 75.5 µs → 62.8 µs. Still inside the < 50 µs budget with
+* `client_store/static_lookup_*`: identical scaling, +/-2 %.
+* End-to-end UDP latency **improved**: p99 42.4 us -> **37.0 us**,
+  max 75.5 us -> 62.8 us. Still inside the < 50 us budget with
   room to spare.
-* End-to-end UDP throughput: 239 k → **210 k req/s**, still above
+* End-to-end UDP throughput: 239 k -> **210 k req/s**, still above
   the > 200 k budget. Throughput on this shared ARM host is
-  syscall-rate-bound and varies ±15 % run-to-run; the codec floor
+  syscall-rate-bound and varies +/-15 % run-to-run; the codec floor
   (~1.1 M req/s synchronous) is not the bottleneck.
 
 ### 2026-05-09 (Phase 10 pass)
 
-All codec/crypto numbers are within Criterion noise (±1 %) of the
-prior baseline — no regressions and no surprise wins. The Phase 10
+All codec/crypto numbers are within Criterion noise (+/-1 %) of the
+prior baseline - no regressions and no surprise wins. The Phase 10
 work was:
 
 * Added **end-to-end UDP** measurement (see below); this is the
@@ -196,7 +196,7 @@ alongside the bench scaffolding:
   and no longer sweeps expired entries on lookup misses. Cache hits
   now bump a refcount instead of reallocating + memcpy'ing the reply
   bytes; the redundant per-miss O(n) sweep (insert already sweeps)
-  is gone, fixing what would have been an O(n²) growth surprise on
+  is gone, fixing what would have been an O(n^2) growth surprise on
   high-churn traffic.
 
 ## Heap allocation profile (dhat)
@@ -209,8 +209,8 @@ cargo run --release --locked --example dhat_hot_path -- recycled  # buffer reuse
 # writes ./dhat-heap.json (open in dhat/dh_view.html)
 ```
 
-Both modes run 10 000 iterations of the same decode → verify →
-build → seal path measured by `roundtrip/full_request_response`,
+Both modes run 10 000 iterations of the same decode -> verify ->
+build -> seal path measured by `roundtrip/full_request_response`,
 under dhat's allocation-tracking global allocator.
 
 ### `owned` mode (default)
@@ -342,21 +342,21 @@ These are local release-mode diagnostics, not end-to-end capacity claims:
 
 | Metric | Value     |
 |--------|-----------|
-| min    | 17.5 µs   |
-| p50    | 28.6 µs   |
-| mean   | 29.5 µs   |
-| p90    | 32.8 µs   |
-| p99    | **37.0 µs** |
-| p999   | 56.4 µs   |
-| max    | 62.8 µs   |
+| min    | 17.5 us   |
+| p50    | 28.6 us   |
+| mean   | 29.5 us   |
+| p90    | 32.8 us   |
+| p99    | **37.0 us** |
+| p999   | 56.4 us   |
+| max    | 62.8 us   |
 
 Dominated by UDP loopback syscalls + Tokio task spawn; the codec
 floor (~911 ns from `roundtrip/full_request_response`) is ~2 % of
-the wire time. **p99 is inside the < 50 µs budget.** The
-p999 / max tail is loopback scheduling jitter on a containerised
+the wire time. **p99 is inside the < 50 us budget.** The
+p999 / max tail is loopback scheduling jitter on a containerized
 ARM host, not the library.
 
-### Historical concurrent throughput (16 clients × 5 000 requests)
+### Historical concurrent throughput (16 clients x 5 000 requests)
 
 | Metric         | Value         |
 |----------------|---------------|
@@ -368,10 +368,10 @@ This historical multi-worker ARM result cannot establish a single-core
 x86 budget. The original driver prebuilt requests and did not measure
 latency during the concurrent phase.
 
-## `unsafe` audit (Phase 10)
+## `unsafe` audit
 
-This crate authorises `unsafe` only "where benches justify it". The
-bench profile says they don't:
+This crate authorizes `unsafe` only where benchmarks justify it. The
+benchmark profile shows the codec hot path does not need it:
 
 | Per-packet step          | Time   | % of total | Implementation |
 |--------------------------|-------:|-----------:|----------------|
@@ -384,14 +384,12 @@ bench profile says they don't:
 
 ~97 % of the steady-state cost lives in the C library. Rewriting
 the ~30 ns of pure-Rust parse/append code to drop bounds checks
-would save single-digit nanoseconds at most — invisible to the
+would save single-digit nanoseconds at most - invisible to the
 end-to-end p99 (which is dominated by the kernel's UDP path) and
 to throughput (limited by socket syscall rate, not codec speed).
 
-**No `unsafe` is introduced in this pass.** The wrappers in the
-`crypto/` module remain the only `unsafe` in the crate, all of it
-properly attributed to FFI and individually `// SAFETY:`-annotated.
-Future work that genuinely justifies `unsafe` (e.g. a vectorised
-attribute scanner, or a `from_raw_parts` window over the receive
-buffer that today goes through a slice index) must come with a
-bench delta to gate it.
+The wrappers in `src/crypto/` remain the only `unsafe` in the crate,
+all of it scoped to FFI and individually `// SAFETY:`-annotated.
+Future work that proposes `unsafe` (such as a vectorized attribute
+scanner or unchecked receive-buffer slicing) requires a benchmark
+delta justifying it.

@@ -1,4 +1,4 @@
-//! [`CodeRouter`] — a [`Handler`] adapter that dispatches by RADIUS
+//! [`CodeRouter`] - a [`Handler`] adapter that dispatches by RADIUS
 //! [`Code`] so individual sub-handlers never have to re-check
 //! `request.code()` themselves.
 //!
@@ -10,7 +10,7 @@
 //! a code legal for *that listener*. A deployment that runs auth,
 //! accounting, and CoA on the same [`Server`](super::Server) (or a
 //! single multiplexed RadSec listener carrying all three) still has
-//! to disambiguate at the handler level, though — typically with a
+//! to disambiguate at the handler level, though - typically with a
 //! verbose `match request.code()` at the top of `handle`.
 //!
 //! `CodeRouter` collapses that boilerplate. Slot the per-code logic
@@ -23,7 +23,7 @@
 //! `CodeRouter` is itself a [`Handler`], so the server stores a
 //! single `Arc<CodeRouter>` and clones it into every UDP datagram
 //! task and every RadSec connection task. Sub-handlers are shared
-//! across **all** listeners by construction — no per-transport
+//! across **all** listeners by construction - no per-transport
 //! wiring, no duplicate state.
 //!
 //! ## Example
@@ -114,11 +114,11 @@ impl std::fmt::Debug for CodeRouter {
 }
 
 impl CodeRouter {
-    /// Start a fresh builder. Every slot defaults to unset; an
-    /// unmatched code falls through to the [`fallback`] handler if
-    /// one is configured, otherwise [`HandlerResult::Drop`].
+    /// Creates a new [`CodeRouterBuilder`].
     ///
-    /// [`fallback`]: CodeRouterBuilder::fallback
+    /// Every slot defaults to unset; an unmatched code falls through to the
+    /// [`fallback`](CodeRouterBuilder::fallback) handler if configured, or
+    /// [`HandlerResult::Drop`].
     #[must_use]
     pub fn builder() -> CodeRouterBuilder {
         CodeRouterBuilder::default()
@@ -150,10 +150,8 @@ impl Handler for CodeRouter {
 
 /// Builder for [`CodeRouter`].
 ///
-/// Slots default to unset. An unset slot drops the request (or
-/// delegates to [`fallback`](Self::fallback) if one is configured)
-/// — handy when a deployment intentionally hosts only one code
-/// family.
+/// Slots default to unset. An unset slot drops the request (or delegates to
+/// [`fallback`](Self::fallback) if configured).
 #[derive(Default)]
 pub struct CodeRouterBuilder {
     access_request: Option<Arc<dyn DynHandler>>,
@@ -178,62 +176,57 @@ impl std::fmt::Debug for CodeRouterBuilder {
 }
 
 impl CodeRouterBuilder {
-    /// Handler for `Access-Request` (code 1).
+    /// Registers the handler for `Access-Request` (code 1).
     #[must_use]
     pub fn access_request<H: Handler>(mut self, handler: H) -> Self {
         self.access_request = Some(Arc::new(handler));
         self
     }
 
-    /// Handler for `Accounting-Request` (code 4, RFC 2866).
+    /// Registers the handler for `Accounting-Request` (code 4, RFC 2866).
     #[must_use]
     pub fn accounting<H: Handler>(mut self, handler: H) -> Self {
         self.accounting = Some(Arc::new(handler));
         self
     }
 
-    /// Handler for `CoA-Request` (code 43, RFC 5176).
+    /// Registers the handler for `CoA-Request` (code 43, RFC 5176).
     #[must_use]
     pub fn coa<H: Handler>(mut self, handler: H) -> Self {
         self.coa = Some(Arc::new(handler));
         self
     }
 
-    /// Handler for `Disconnect-Request` (code 40, RFC 5176).
+    /// Registers the handler for `Disconnect-Request` (code 40, RFC 5176).
     #[must_use]
     pub fn disconnect<H: Handler>(mut self, handler: H) -> Self {
         self.disconnect = Some(Arc::new(handler));
         self
     }
 
-    /// Handler for `Status-Server` (code 12, RFC 5997).
+    /// Registers the handler for `Status-Server` (code 12, RFC 5997).
     ///
-    /// Note: the built-in
-    /// [`StatusResponder`](super::status::StatusResponder)
-    /// intercepts Status-Server probes before they reach the user
-    /// handler whenever
-    /// [`StatusServerPolicy`](super::status::StatusServerPolicy)
-    /// is `Enabled`, `Custom`, or `Disabled`. This slot is reached
-    /// when the server is configured with
-    /// [`StatusServerPolicy::ForwardToHandler`](super::status::StatusServerPolicy::ForwardToHandler).
+    /// Reached only when the server is configured with
+    /// [`StatusServerPolicy::ForwardToHandler`](super::status::StatusServerPolicy::ForwardToHandler);
+    /// otherwise the built-in status responder intercepts `Status-Server`
+    /// probes before they reach the handler.
     #[must_use]
     pub fn status_server<H: Handler>(mut self, handler: H) -> Self {
         self.status_server = Some(Arc::new(handler));
         self
     }
 
-    /// Catch-all handler invoked for any code without a specific
-    /// slot, and for unknown / vendor-extension codes.
+    /// Registers a catch-all handler invoked for any code without a specific
+    /// slot, including unknown or vendor-extension codes.
     ///
-    /// Without a fallback, unmatched codes resolve to
-    /// [`HandlerResult::Drop`].
+    /// Without a fallback, unmatched codes resolve to [`HandlerResult::Drop`].
     #[must_use]
     pub fn fallback<H: Handler>(mut self, handler: H) -> Self {
         self.fallback = Some(Arc::new(handler));
         self
     }
 
-    /// Finalize the router.
+    /// Builds the [`CodeRouter`].
     #[must_use]
     pub fn build(self) -> CodeRouter {
         CodeRouter {
@@ -295,7 +288,7 @@ mod tests {
         futures_executor_block_on(router.handle(req))
     }
 
-    /// Minimal future executor — pulls in no extra deps.
+    /// Minimal future executor - pulls in no extra deps.
     fn futures_executor_block_on<F: Future>(mut fut: F) -> F::Output {
         use std::sync::Arc;
         use std::task::{Context, Poll, Wake, Waker};
@@ -388,7 +381,7 @@ mod tests {
         assert_eq!(auth_hits.load(Ordering::SeqCst), 1);
         assert_eq!(fallback_hits.load(Ordering::SeqCst), 0);
 
-        // Accounting has no specific slot → fallback.
+        // Accounting has no specific slot -> fallback.
         let _ = run_with_code(&router, Code::ACCOUNTING_REQUEST);
         assert_eq!(auth_hits.load(Ordering::SeqCst), 1);
         assert_eq!(fallback_hits.load(Ordering::SeqCst), 1);
@@ -396,7 +389,7 @@ mod tests {
 
     #[test]
     fn sub_handlers_can_share_state_via_arc() {
-        // Shared counter across two slots — proves a single
+        // Shared counter across two slots - proves a single
         // Arc<State> can be cloned into multiple sub-handlers and
         // observed from each.
         struct Counting {

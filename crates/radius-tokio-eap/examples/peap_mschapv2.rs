@@ -39,7 +39,7 @@
 //! The example also shows the [`AcceptDecorator`] hook: a closure
 //! that runs at `Access-Accept` time, sees the **authenticated
 //! inner identity** (the MSCHAPv2 username, not the outer
-//! `anonymous`), and stamps the RFC 3580 §3.31 tunnel triplet
+//! `anonymous`), and stamps the RFC 3580 section 3.31 tunnel triplet
 //! (`Tunnel-Type=VLAN`, `Tunnel-Medium-Type=IEEE-802`,
 //! `Tunnel-Private-Group-Id=<vlan>`) onto the reply. The NAS then
 //! puts the supplicant in that VLAN.
@@ -47,7 +47,7 @@
 //! The triplet is encoded through the typed handles emitted by
 //! the dictionary codegen
 //! ([`radius_tokio::dict::rfc::attrs`]) rather than
-//! raw `(type, bytes)` pairs — the codegen marks the tunnel
+//! raw `(type, bytes)` pairs - the codegen marks the tunnel
 //! attributes with their `WTaggedInteger` / `WTaggedText` wire
 //! shapes so `Reply::add` knows to lay out the 4-byte tagged
 //! integer for `Tunnel-Type` / `Tunnel-Medium-Type` and the
@@ -70,7 +70,7 @@ const SHARED_SECRET: &str = "testing123";
 const IDENTITY: &str = "alice";
 const PASSWORD: &str = "hello123";
 
-/// RFC 2868 §3.1 tag. Zero disables tag grouping, which is fine
+/// RFC 2868 section 3.1 tag. Zero disables tag grouping, which is fine
 /// when only one tunnel entry is in flight. The enumerators for
 /// `Tunnel-Type` / `Tunnel-Medium-Type` themselves come from the
 /// dictionary codegen as typed newtypes
@@ -121,7 +121,7 @@ async fn main() -> std::io::Result<()> {
     )?;
 
     // ---- EAP stack ----------------------------------------------
-    // Server-only TLS: PEAP doesn't ask for a client certificate —
+    // Server-only TLS: PEAP doesn't ask for a client certificate -
     // the inner MSCHAPv2 exchange proves who the user is.
     let tls_ctx =
         TlsContext::server_without_client_auth(&server_cert.chain_pem, &server_cert.key_pem)

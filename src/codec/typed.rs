@@ -3,7 +3,7 @@
 //! The build-time codegen emits one `const` per `ATTRIBUTE` line: an
 //! [`Attr<T>`] for top-level attributes or a [`VsaAttr<T>`] for those
 //! living inside a `BEGIN-VENDOR` block. The marker type `T` records
-//! the wire type so the value decoder is selected at the call site —
+//! the wire type so the value decoder is selected at the call site -
 //! no runtime dispatch, no allocation, fully inlinable.
 //!
 //! Callers use these handles via

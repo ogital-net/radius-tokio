@@ -13,7 +13,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// ── Test-bed identity ────────────────────────────────────────────────
+// -- Test-bed identity ------------------------------------------------
 
 /// Shared secret the test NAS and the in-test server agree on.
 pub const SHARED_SECRET: &str = "testing123";
@@ -24,7 +24,7 @@ pub const PASSWORD: &str = "hello123";
 
 /// Best-effort wall-clock nanoseconds since the Unix epoch, truncated
 /// to 64 bits. Used by the test fixtures to seed the per-session
-/// `State` attribute and the EAP challenge bytes — never relied on
+/// `State` attribute and the EAP challenge bytes - never relied on
 /// for monotonicity, just for "random enough that two parallel
 /// sessions get different state."
 #[must_use]

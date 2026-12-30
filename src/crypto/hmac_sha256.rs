@@ -1,9 +1,9 @@
 //! Safe wrapper for HMAC-SHA256.
 //!
 //! HMAC-SHA256 is reached for by newer EAP methods (EAP-AKA' RFC 5448
-//! §3.4, EAP-PWD RFC 5931 §2.7, EAP-TEAP RFC 7170 §5.3) and by the
+//! section 3.4, EAP-PWD RFC 5931 section 2.7, EAP-TEAP RFC 7170 section 5.3) and by the
 //! RADIUS/TLS RFC 6614 exporter when deriving Message-Authenticator
-//! material for tunnelled inner authentications. Exposed here so the
+//! material for tunneled inner authentications. Exposed here so the
 //! companion `radius-tokio-eap` crate and out-of-tree handlers do
 //! not need to link a second crypto stack.
 //!
@@ -28,18 +28,17 @@ pub struct HmacSha256 {
 }
 
 impl HmacSha256 {
-    /// Initialise a new HMAC-SHA256 context with the given `key`.
+    /// Initializes a new HMAC-SHA256 context with `key`.
     ///
-    /// `key` may be any length; the underlying implementation
-    /// pre-hashes keys longer than the SHA-256 block size per
-    /// RFC 2104 §2.
+    /// `key` may be any length; keys longer than the SHA-256 block size are
+    /// pre-hashed per RFC 2104 section 2.
     #[must_use]
     pub fn new(key: &[u8]) -> Self {
         // SAFETY: HMAC_CTX is a C struct with no padding invariants;
         // zeroing it is the correct initial state, equivalent to
         // HMAC_CTX_init.
         let mut ctx = unsafe { MaybeUninit::<HMAC_CTX>::zeroed().assume_init() };
-        // SAFETY: ctx is zero-initialised. key is valid for key.len()
+        // SAFETY: ctx is zero-initialized. key is valid for key.len()
         // bytes. EVP_sha256() returns a pointer to a static, immutable
         // EVP_MD object and never returns NULL. impl_ is NULL (use
         // the default engine).
@@ -56,20 +55,20 @@ impl HmacSha256 {
         Self { ctx }
     }
 
-    /// Feed `data` into the running HMAC. May be called any number of times.
+    /// Feeds `data` into the running HMAC. May be called any number of times.
     pub fn update(&mut self, data: &[u8]) {
-        // SAFETY: ctx is initialised and not yet finalised. data is a
+        // SAFETY: ctx is initialized and not yet finalized. data is a
         // valid slice for the duration of this call.
         let ret = unsafe { HMAC_Update(&raw mut self.ctx, data.as_ptr(), data.len()) };
         assert_eq!(ret, 1, "HMAC_Update failed");
     }
 
-    /// Finalise the HMAC and return the 32-byte tag.
+    /// Finalizes the HMAC and returns the 32-byte tag.
     #[must_use]
     pub fn finalize(mut self) -> [u8; TAG_LEN] {
         let mut tag = [0u8; TAG_LEN];
         let mut out_len: std::os::raw::c_uint = 0;
-        // SAFETY: ctx is initialised and not previously finalised.
+        // SAFETY: ctx is initialized and not previously finalized.
         // tag is exactly the SHA-256 digest size.
         let ret = unsafe { HMAC_Final(&raw mut self.ctx, tag.as_mut_ptr(), &raw mut out_len) };
         assert_eq!(ret, 1, "HMAC_Final failed");
@@ -80,14 +79,13 @@ impl HmacSha256 {
 
 impl Drop for HmacSha256 {
     fn drop(&mut self) {
-        // SAFETY: ctx is initialised. HMAC_CTX_cleanup is idempotent
+        // SAFETY: ctx is initialized. HMAC_CTX_cleanup is idempotent
         // and safe to call even after HMAC_Final has run.
         unsafe { HMAC_CTX_cleanup(&raw mut self.ctx) };
     }
 }
 
-/// Convenience one-shot helper. Equivalent to
-/// `let mut h = HmacSha256::new(key); h.update(data); h.finalize()`.
+/// Computes the 32-byte HMAC-SHA256 tag of `data` under `key` in one call.
 #[must_use]
 pub fn compute(key: &[u8], data: &[u8]) -> [u8; TAG_LEN] {
     let mut h = HmacSha256::new(key);
@@ -109,7 +107,7 @@ mod tests {
             })
     }
 
-    // RFC 4231 §4 HMAC-SHA-256 test vectors.
+    // RFC 4231 section 4 HMAC-SHA-256 test vectors.
     #[test]
     fn rfc4231_test_case_1() {
         let key = [0x0bu8; 20];

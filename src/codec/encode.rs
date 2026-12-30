@@ -21,7 +21,7 @@
 //! [`Reply::new`] enables Message-Authenticator emission unconditionally
 //! (see [`super::message_authenticator`] for the reasoning). Callers
 //! who genuinely need to interoperate with a peer that misbehaves on
-//! the attribute can call [`Reply::without_message_authenticator`] —
+//! the attribute can call [`Reply::without_message_authenticator`] -
 //! that opt-out is intentionally verbose.
 
 use super::constants::{
@@ -31,28 +31,28 @@ use super::header::Code;
 use super::typed::{Attr, IntoWire, VsaAttr, WireType};
 use super::{authenticator, message_authenticator, CodecError, PacketBuffer, TlvWriter};
 
-/// Maximum plaintext length for a `Tunnel-Password` attribute (RFC 2868 §3.5).
+/// Maximum plaintext length for a `Tunnel-Password` attribute (RFC 2868 section 3.5).
 ///
 /// The 1-byte length prefix + up to 239 password bytes fits within one
-/// 16-byte-aligned ciphertext block sequence of ≤ 240 bytes. Combined with
-/// the 1-byte tag and 2-byte salt, the total attribute value is ≤ 243 bytes,
+/// 16-byte-aligned ciphertext block sequence of <= 240 bytes. Combined with
+/// the 1-byte tag and 2-byte salt, the total attribute value is <= 243 bytes,
 /// which is within the 253-byte attribute value limit.
 const TUNNEL_PASSWORD_MAX_LEN: usize = 239;
 
 /// Microsoft Private Enterprise Number (RFC 2548).
 const MS_VENDOR_ID: u32 = 311;
-/// `MS-MPPE-Send-Key` vendor-type (RFC 2548 §2.4.2).
+/// `MS-MPPE-Send-Key` vendor-type (RFC 2548 section 2.4.2).
 const MS_MPPE_SEND_KEY_TYPE: u8 = 16;
-/// `MS-MPPE-Recv-Key` vendor-type (RFC 2548 §2.4.2).
+/// `MS-MPPE-Recv-Key` vendor-type (RFC 2548 section 2.4.2).
 const MS_MPPE_RECV_KEY_TYPE: u8 = 17;
 /// Maximum plaintext key length for an MS-MPPE-Key attribute.
 ///
 /// The VSA value field carries `Vendor-Id (4) || Vendor-Type (1) ||
-/// Vendor-Length (1) || Salt (2) || Encrypted-Key (N × 16)`, capped
+/// Vendor-Length (1) || Salt (2) || Encrypted-Key (N x 16)`, capped
 /// at the 253-byte attribute-value limit. That leaves at most 245
 /// bytes for `Salt || Encrypted-Key`, so the plaintext (which is a
 /// 1-byte length prefix, the key, then zero-padding to a 16-byte
-/// multiple) tops out around 239 bytes — well past the 32-byte keys
+/// multiple) tops out around 239 bytes - well past the 32-byte keys
 /// produced by every EAP method in practice. We pin the cap to 239
 /// to match `Tunnel-Password` and to keep the contract obvious.
 const MS_MPPE_KEY_MAX_LEN: usize = 239;
@@ -69,41 +69,31 @@ pub struct Reply {
 
 /// Default initial capacity for the underlying packet buffer.
 ///
-/// Most replies to vanilla Access-Request / Accounting-Request
-/// transactions fit comfortably in a few hundred bytes (header + a
-/// handful of small attributes + Message-Authenticator). Pre-sizing
-/// the `Vec` to 512 bytes avoids the realloc that a fresh `Vec` would
-/// hit on the first attribute append, while staying well under the
-/// 4 096-byte protocol ceiling we'd otherwise reserve up front.
+/// Most replies to `Access-Request` and `Accounting-Request` transactions
+/// fit in a few hundred bytes (header, a handful of small attributes, and
+/// `Message-Authenticator`). Pre-sizing the `Vec` to 512 bytes avoids an
+/// initial reallocation without reserving the full 4,096-byte protocol
+/// ceiling up front.
 pub const DEFAULT_CAPACITY: usize = 512;
 
 impl Reply {
-    /// Begin a reply for the given code + identifier.
+    /// Creates a reply for the given code and identifier.
     ///
-    /// A Message-Authenticator placeholder is reserved as the first
-    /// attribute immediately. Call
+    /// Reserves an 18-byte `Message-Authenticator` placeholder as the first
+    /// attribute. Call
     /// [`without_message_authenticator`](Self::without_message_authenticator)
-    /// to opt out (strongly discouraged — see the module doc).
+    /// to opt out.
     ///
-    /// Equivalent to [`with_capacity`](Self::with_capacity) using
-    /// the module's `DEFAULT_CAPACITY` (512 bytes).
-    ///
-    /// # Panics
-    ///
-    /// Reserving the 20-byte placeholder cannot fail in a fresh
-    /// buffer (header + 20 ≪ 4096); the operation is therefore
-    /// infallible from the caller's perspective.
+    /// Equivalent to [`with_capacity`](Self::with_capacity) using the default
+    /// capacity (512 bytes).
     #[must_use]
+    #[allow(clippy::missing_panics_doc)] // fresh 20-byte header always has room for an 18-byte M-A slot
     pub fn new(code: Code, identifier: u8) -> Self {
         Self::with_capacity(code, identifier, DEFAULT_CAPACITY)
     }
 
-    /// Like [`new`](Self::new) but the underlying buffer is allocated
-    /// with the supplied capacity hint (clamped to the protocol's
-    /// 20..=4096 range). Use this when the caller knows the reply
-    /// will be unusually large (e.g. EAP-Message fragments) or
-    /// unusually small (status probes) and wants to avoid either a
-    /// realloc or wasted headroom.
+    /// Creates a reply whose underlying buffer is pre-allocated with
+    /// `capacity` clamped to `20..=4096`.
     #[must_use]
     #[allow(clippy::missing_panics_doc)] // cannot panic: fresh buffer always has headroom
     pub fn with_capacity(code: Code, identifier: u8, capacity: usize) -> Self {
@@ -119,17 +109,13 @@ impl Reply {
         }
     }
 
-    /// Recycle an existing [`PacketBuffer`] as the storage for a
-    /// fresh reply.
+    /// Recycles an existing [`PacketBuffer`] as the storage for a fresh
+    /// reply.
     ///
-    /// The buffer's allocation is reused; only the header bytes
-    /// (code, identifier, length placeholder, zeroed Authenticator)
-    /// and the Message-Authenticator placeholder are written.
-    ///
-    /// Hot-path consumers that hold a long-lived scratch buffer can
-    /// flow it through `Reply::from_buffer → reply.add(…) →
-    /// reply.seal_for(…) → buf.reset(…)` to keep the per-packet
-    /// allocation count flat:
+    /// Reuses the buffer's allocation and reserves the
+    /// `Message-Authenticator` placeholder. The supplied buffer must already
+    /// carry the desired code and identifier in its header via
+    /// [`PacketBuffer::reset`].
     ///
     /// ```ignore
     /// let mut scratch = PacketBuffer::with_capacity(Code::ACCESS_ACCEPT, 0, 512);
@@ -141,16 +127,8 @@ impl Reply {
     ///     socket.send_to(scratch.as_bytes(), addr).await?;
     /// }
     /// ```
-    ///
-    /// The supplied buffer must already carry the desired code +
-    /// identifier in its header (use [`PacketBuffer::reset`] to
-    /// install them).
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the buffer's invariants have been violated by
-    /// internal misuse; never on construction-validated input.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)] // recycled buffer has room for an 18-byte M-A slot
     pub fn from_buffer(mut buf: PacketBuffer) -> Self {
         let offset = message_authenticator::append_zeroed_slot(&mut buf)
             .expect("recycled PacketBuffer has room for an 18-byte attribute");
@@ -160,9 +138,11 @@ impl Reply {
         }
     }
 
-    /// Disable Message-Authenticator emission and discard the
-    /// reserved placeholder. Strongly discouraged — see
-    /// [`super::message_authenticator`] for the `BlastRADIUS` context.
+    /// Disables `Message-Authenticator` emission and removes only the
+    /// reserved placeholder slot.
+    ///
+    /// Strongly discouraged; see [`super::message_authenticator`] for the
+    /// `BlastRADIUS` context.
     #[must_use]
     pub fn without_message_authenticator(mut self) -> Self {
         if let Some(value_offset) = self.ma_value_offset.take() {
@@ -176,73 +156,47 @@ impl Reply {
         self
     }
 
-    /// Append an attribute. Same constraints as
-    /// [`PacketBuffer::add_attribute`].
+    /// Appends a raw attribute.
     ///
     /// # Errors
     ///
-    /// Forwards [`CodecError`].
+    /// Forwards [`CodecError`] from [`PacketBuffer::add_attribute`].
     pub fn add_attribute(&mut self, typ: u8, val: &[u8]) -> Result<&mut Self, CodecError> {
         self.buf.add_attribute(typ, val)?;
         Ok(self)
     }
 
-    /// Append an opaque `State` attribute (RFC 2865 §5.24, attribute
+    /// Appends an opaque `State` attribute (RFC 2865 section 5.24, attribute
     /// type 24).
     ///
-    /// The server emits `State` on an Access-Challenge so the NAS
-    /// can echo it on its follow-up Access-Request, letting the
-    /// handler stitch a multi-round exchange (EAP, CHAP retry, …)
-    /// back together without leaking session identity onto the wire.
-    /// `value` is opaque to the protocol — typically a random or
-    /// session-keyed token minted from a CSPRNG. The
-    /// payload must be 1–253 bytes, matching the RADIUS attribute
-    /// value cap; an empty slice is rejected as a malformed
-    /// attribute by [`PacketBuffer::add_attribute`].
-    ///
-    /// Pair with [`AttributesView::state`](crate::AttributesView::state) on the response
-    /// side to read the echoed value back.
+    /// Pair with [`AttributesView::state`](crate::AttributesView::state) to
+    /// read the echoed value back.
     ///
     /// # Errors
     ///
-    /// Forwards [`CodecError`] from
-    /// [`PacketBuffer::add_attribute`] (value too long, packet
-    /// length budget exceeded, …).
+    /// Forwards [`CodecError`] from [`PacketBuffer::add_attribute`].
     pub fn add_state(&mut self, value: &[u8]) -> Result<&mut Self, CodecError> {
-        // 24 = State (RFC 2865 §5.24). Hard-coded rather than pulled
+        // 24 = State (RFC 2865 section 5.24). Hard-coded rather than pulled
         // from the generated dictionary so the codec layer stays
         // dictionary-agnostic; the typed handle for callers who want
         // it is `dict::rfc::attrs::STATE`.
         self.add_attribute(24, value)
     }
 
-    /// Append an EAP packet as one or more back-to-back `EAP-Message`
-    /// attributes (RFC 3579 §3.1, attribute type 79).
+    /// Appends an EAP packet as one or more consecutive `EAP-Message`
+    /// attributes (RFC 3579 section 3.1, attribute type 79).
     ///
-    /// EAP packets routinely exceed the 253-byte RADIUS attribute
-    /// value cap; the spec mandates splitting the payload across
-    /// consecutive `EAP-Message` slots, which the receiver
-    /// concatenates back together. Pair with
-    /// [`AttributesView::eap_message`](crate::AttributesView::eap_message) on the request side to
-    /// read the reassembled payload back. The 253-byte fragmentation
-    /// is the inverse of
-    /// [`crate::codec::eap::reassemble_into`].
-    ///
-    /// Empty `eap` payloads are a no-op (zero attributes appended),
-    /// matching the parse-side behaviour where a request with no
-    /// `EAP-Message` attribute reassembles to an empty `Vec`.
-    /// Construct the payload via [`crate::codec::eap::write_request`]
-    /// / [`crate::codec::eap::write_success`] /
-    /// [`crate::codec::eap::write_failure`], or supply your own
-    /// pre-encoded EAP packet bytes.
+    /// Payloads exceeding 253 bytes are split across consecutive
+    /// `EAP-Message` slots (the inverse of
+    /// [`crate::codec::eap::reassemble_into`]). Empty slices append zero
+    /// attributes, matching the parse-side behavior where an absent
+    /// `EAP-Message` reassembles to an empty `Vec`.
     ///
     /// # Errors
     ///
-    /// Forwards [`CodecError`] from
-    /// [`PacketBuffer::add_attribute`] (packet length budget exceeded
-    /// — individual fragments are always ≤253 bytes by construction).
-    /// On error, any fragments already appended by this call are
-    /// rolled back so the reply remains unchanged.
+    /// Forwards [`CodecError`] from [`PacketBuffer::add_attribute`] if
+    /// appending would exceed the 4,096-byte packet limit. On error, any
+    /// fragments already appended by this call are rolled back.
     pub fn add_eap_message(&mut self, eap: &[u8]) -> Result<&mut Self, CodecError> {
         let previous = self.buf.attributes().len();
         for chunk in eap.chunks(253) {
@@ -254,12 +208,8 @@ impl Reply {
         Ok(self)
     }
 
-    /// Append a bare `EAP-Success` packet as an `EAP-Message`
-    /// attribute (RFC 3748 §4.2).
-    ///
-    /// One-liner over [`crate::codec::eap::write_success`] +
-    /// [`Self::add_eap_message`] for the common Access-Accept reply
-    /// shape:
+    /// Appends a bare `EAP-Success` packet as an `EAP-Message` attribute
+    /// (RFC 3748 section 4.2).
     ///
     /// ```ignore
     /// let mut reply = request.reply(Code::ACCESS_ACCEPT);
@@ -279,11 +229,8 @@ impl Reply {
         self.add_eap_message(&buf)
     }
 
-    /// Append a bare `EAP-Failure` packet as an `EAP-Message`
-    /// attribute (RFC 3748 §4.2).
-    ///
-    /// Symmetric companion to [`Self::add_eap_success`] for the
-    /// common Access-Reject reply shape.
+    /// Appends a bare `EAP-Failure` packet as an `EAP-Message` attribute
+    /// (RFC 3748 section 4.2).
     ///
     /// # Errors
     ///
@@ -296,9 +243,8 @@ impl Reply {
         self.add_eap_message(&buf)
     }
 
-    /// Append a top-level attribute by typed handle, with the value
-    /// encoded through [`IntoWire`]. The companion to the decode-side
-    /// [`super::attributes::RawAttribute::get`].
+    /// Appends a top-level attribute by typed handle, encoding `value`
+    /// through [`IntoWire`].
     ///
     /// ```ignore
     /// use radius_tokio::dict::rfc::attrs;
@@ -309,8 +255,7 @@ impl Reply {
     ///
     /// # Errors
     ///
-    /// Forwards every [`CodecError`] surfaced by
-    /// [`PacketBuffer::add`].
+    /// Forwards every [`CodecError`] surfaced by [`PacketBuffer::add`].
     pub fn add<T, V>(&mut self, attr: Attr<T>, value: V) -> Result<&mut Self, CodecError>
     where
         T: WireType,
@@ -320,8 +265,7 @@ impl Reply {
         Ok(self)
     }
 
-    /// Append a Vendor-Specific Attribute by typed handle. The
-    /// companion to [`super::attributes::RawAttribute::get_vsa`].
+    /// Appends a Vendor-Specific Attribute by typed handle.
     ///
     /// ```ignore
     /// use radius_tokio::dict::cisco::attrs;
@@ -331,8 +275,7 @@ impl Reply {
     ///
     /// # Errors
     ///
-    /// Forwards every [`CodecError`] surfaced by
-    /// [`PacketBuffer::add_vsa`].
+    /// Forwards every [`CodecError`] surfaced by [`PacketBuffer::add_vsa`].
     pub fn add_vsa<T, V>(&mut self, attr: VsaAttr<T>, value: V) -> Result<&mut Self, CodecError>
     where
         T: WireType,
@@ -342,12 +285,8 @@ impl Reply {
         Ok(self)
     }
 
-    /// Append a top-level TLV-typed parent attribute, building its
-    /// children inside the supplied closure.
-    ///
-    /// Mirrors [`PacketBuffer::add_tlv`]. Use the typed
-    /// [`super::typed::TlvAttr`] handles emitted by the dictionary
-    /// codegen for child entries:
+    /// Appends a top-level TLV-typed parent attribute, building its
+    /// children inside `build`.
     ///
     /// ```ignore
     /// use radius_tokio::dict::rfc::attrs;
@@ -361,8 +300,7 @@ impl Reply {
     ///
     /// # Errors
     ///
-    /// Forwards every [`CodecError`] surfaced by
-    /// [`PacketBuffer::add_tlv`].
+    /// Forwards every [`CodecError`] surfaced by [`PacketBuffer::add_tlv`].
     pub fn add_tlv<F>(&mut self, parent_type: u8, build: F) -> Result<&mut Self, CodecError>
     where
         F: FnOnce(&mut TlvWriter<'_>) -> Result<(), CodecError>,
@@ -371,12 +309,8 @@ impl Reply {
         Ok(self)
     }
 
-    /// Append a vendor-specific TLV-typed parent attribute, building
-    /// its children inside the supplied closure.
-    ///
-    /// Mirrors [`PacketBuffer::add_vsa_tlv`]. Use the typed
-    /// [`super::typed::VsaTlvAttr`] handles emitted by the dictionary
-    /// codegen.
+    /// Appends a vendor-specific TLV-typed parent attribute, building
+    /// its children inside `build`.
     ///
     /// # Errors
     ///
@@ -418,35 +352,32 @@ impl Reply {
         }
     }
 
-    /// Append a `Tunnel-Password` attribute (RFC 2868 §3.5) with automatic
-    /// encryption.
+    /// Appends a `Tunnel-Password` attribute (RFC 2868 section 3.5) with
+    /// automatic encryption.
     ///
-    /// The library generates a fresh random 2-byte salt (with the MSB of the
-    /// first byte set, as required by RFC 2868 §3.5), unique among the
-    /// packet's Tunnel-Password and MPPE attributes, and encrypts `password`
-    /// using the Tunnel-Password scheme before appending the result as
-    /// attribute type 69. Callers supply the plaintext password and the
-    /// encryption material from the corresponding request; no manual cipher
-    /// work is required.
+    /// Generates a fresh random 2-byte salt (with the MSB of the first byte
+    /// set per RFC 2868 section 3.5), unique among this packet's
+    /// `Tunnel-Password` and MPPE attributes, encrypts `password`, and
+    /// appends attribute type 69.
     ///
     /// Wire layout of the appended attribute value:
-    /// `tag (1 byte) || salt (2 bytes) || ciphertext (N × 16 bytes)`
+    /// `tag (1 byte) || salt (2 bytes) || ciphertext (N x 16 bytes)`
     ///
     /// # Arguments
     ///
-    /// - `tag` — tunnel tag byte. `0x00` means untagged; `0x01`–`0x1F`
-    ///   identify tunnels 1–31 (RFC 2868 §3.1).
-    /// - `password` — plaintext tunnel secret (at most 239 bytes).
-    /// - `request_authenticator` — the 16-byte Request Authenticator from the
-    ///   corresponding Access-Request, used as the encryption seed per
-    ///   RFC 2868 §3.5.
-    /// - `secret` — the shared secret for this client.
+    /// - `tag` - tunnel tag byte (`0x00` for untagged; `0x01`-`0x1F` for
+    ///   tunnels 1-31 per RFC 2868 section 3.1).
+    /// - `password` - plaintext tunnel secret (at most 239 bytes).
+    /// - `request_authenticator` - 16-byte Request Authenticator from the
+    ///   corresponding `Access-Request`.
+    /// - `secret` - shared secret for this client.
     ///
     /// # Errors
     ///
-    /// - [`CodecError::AttributeValueTooLong`] — `password` exceeds 239 bytes.
-    /// - [`CodecError::PacketTooLarge`] — the encrypted attribute would push
-    ///   the packet past 4 096 bytes.
+    /// - [`CodecError::WrongPacketType`] - reply is not an `Access-Accept`.
+    /// - [`CodecError::AttributeValueTooLong`] - `password` exceeds 239 bytes.
+    /// - [`CodecError::PacketTooLarge`] - the encrypted attribute would push
+    ///   the packet past 4,096 bytes.
     pub fn add_tunnel_password(
         &mut self,
         tag: u8,
@@ -454,7 +385,7 @@ impl Reply {
         request_authenticator: &[u8; 16],
         secret: &[u8],
     ) -> Result<&mut Self, CodecError> {
-        // RFC 2868 §3.5: Tunnel-Password may only be included in an Access-Accept.
+        // RFC 2868 section 3.5: Tunnel-Password may only be included in an Access-Accept.
         if self.buf.header().code != Code::ACCESS_ACCEPT {
             return Err(CodecError::WrongPacketType);
         }
@@ -470,7 +401,7 @@ impl Reply {
             request_authenticator,
             salt,
         );
-        // Wire value: tag(1) || salt(2) || ciphertext(n × 16)
+        // Wire value: tag(1) || salt(2) || ciphertext(n x 16)
         let mut value = Vec::with_capacity(3 + ciphertext.len());
         value.push(tag);
         value.extend_from_slice(&salt);
@@ -478,46 +409,30 @@ impl Reply {
         self.add_attribute(TUNNEL_PASSWORD_TYPE, &value)
     }
 
-    /// Append the `MS-MPPE-Send-Key` and `MS-MPPE-Recv-Key`
-    /// Microsoft VSAs (RFC 2548 §2.4.2), encrypting each key under
-    /// the shared secret with a fresh per-attribute salt.
+    /// Appends encrypted `MS-MPPE-Send-Key` and `MS-MPPE-Recv-Key`
+    /// Microsoft VSAs (RFC 2548 section 2.4.2).
     ///
-    /// Used by every EAP method that produces keying material
-    /// (EAP-MD5 does **not**; EAP-TLS / PEAP / TTLS / FAST do): the
-    /// supplicant and authenticator derive the MSK from the inner
-    /// method, the authentication server forwards the first 32
-    /// bytes as the Recv-Key and the next 32 as the Send-Key, and
-    /// the NAS uses those keys for the link-layer cipher (typically
-    /// 802.11i PTK derivation).
-    ///
-    /// Per RFC 2548 §2.4.3 the encryption scheme is the same salted
-    /// MD5 chain as [`Self::add_tunnel_password`], with one
-    /// independent salt per attribute and a 1-byte key-length
-    /// prefix on the plaintext.
+    /// Each key is encrypted under `secret` and `request_authenticator`
+    /// with an independent random 2-byte salt per RFC 2548 section 2.4.3.
     ///
     /// Wire layout of each appended VSA value:
     /// `Vendor-Id (4, BE = 311) || Vendor-Type (1, = 16/17) ||
-    ///  Vendor-Length (1) || Salt (2) || Encrypted-Key (N × 16)`
+    ///  Vendor-Length (1) || Salt (2) || Encrypted-Key (N x 16)`
     ///
     /// # Arguments
     ///
-    /// - `send_key` — plaintext MS-MPPE-Send-Key (typically 32
-    ///   bytes for EAP-TLS-family MSKs).
-    /// - `recv_key` — plaintext MS-MPPE-Recv-Key (typically 32
-    ///   bytes).
-    /// - `request_authenticator` — the 16-byte Request
-    ///   Authenticator from the corresponding Access-Request, used
-    ///   as the encryption seed per RFC 2548 §2.4.3.
-    /// - `secret` — the shared secret for this client.
+    /// - `send_key` - plaintext `MS-MPPE-Send-Key` (typically 32 bytes).
+    /// - `recv_key` - plaintext `MS-MPPE-Recv-Key` (typically 32 bytes).
+    /// - `request_authenticator` - 16-byte Request Authenticator from the
+    ///   corresponding `Access-Request`.
+    /// - `secret` - shared secret for this client.
     ///
     /// # Errors
     ///
-    /// - [`CodecError::WrongPacketType`] — not an `Access-Accept`.
-    ///   MS-MPPE keys are only meaningful in a successful auth.
-    /// - [`CodecError::AttributeValueTooLong`] — either key exceeds
-    ///   239 bytes (well past every realistic EAP MSK size).
-    /// - [`CodecError::PacketTooLarge`] — the encrypted attributes
-    ///   would push the packet past 4 096 bytes.
+    /// - [`CodecError::WrongPacketType`] - reply is not an `Access-Accept`.
+    /// - [`CodecError::AttributeValueTooLong`] - either key exceeds 239 bytes.
+    /// - [`CodecError::PacketTooLarge`] - the encrypted attributes would
+    ///   push the packet past 4,096 bytes.
     pub fn add_mppe_keys(
         &mut self,
         send_key: &[u8],
@@ -525,7 +440,7 @@ impl Reply {
         request_authenticator: &[u8; 16],
         secret: &[u8],
     ) -> Result<&mut Self, CodecError> {
-        // RFC 2548 §2.4.2: MS-MPPE-{Send,Recv}-Key are only
+        // RFC 2548 section 2.4.2: MS-MPPE-{Send,Recv}-Key are only
         // meaningful in a successful authentication response.
         if self.buf.header().code != Code::ACCESS_ACCEPT {
             return Err(CodecError::WrongPacketType);
@@ -557,8 +472,8 @@ impl Reply {
         if key.len() > MS_MPPE_KEY_MAX_LEN {
             return Err(CodecError::AttributeValueTooLong { len: key.len() });
         }
-        // RFC 2548 §2.4.3's salted-MD5 chain is byte-for-byte the
-        // same construction Tunnel-Password uses (RFC 2868 §3.5);
+        // RFC 2548 section 2.4.3's salted-MD5 chain is byte-for-byte the
+        // same construction Tunnel-Password uses (RFC 2868 section 3.5);
         // reuse that helper rather than maintain a second copy.
         // Both encodings prepend a 1-byte length to the plaintext,
         // pad to a 16-byte multiple, and set the salt's MSB.
@@ -572,7 +487,7 @@ impl Reply {
         // VSA inner length: Vendor-Type (1) + Vendor-Length (1)
         // + Salt (2) + Encrypted-Key bytes.
         // SAFETY (no_panic): MS_MPPE_KEY_MAX_LEN caps `key.len()`
-        // at 239 → ciphertext ≤ 240 → vendor_length ≤ 244, fits u8.
+        // at 239 -> ciphertext <= 240 -> vendor_length <= 244, fits u8.
         #[allow(clippy::cast_possible_truncation)]
         let vendor_length = (2 + 2 + ciphertext.len()) as u8;
         let mut value = Vec::with_capacity(4 + 2 + 2 + ciphertext.len());
@@ -585,17 +500,11 @@ impl Reply {
         Ok(())
     }
 
-    /// Finalize the reply against the matching request's Authenticator
-    /// and the shared secret.
+    /// Finalizes the reply against `request_authenticator` and `secret`,
+    /// returning the sealed [`PacketBuffer`].
     ///
-    /// Steps, in order:
-    /// 1. Patch the Length field.
-    /// 2. (If M-A enabled) compute the Message-Authenticator HMAC and
-    ///    patch the reserved slot.
-    /// 3. Compute the Response Authenticator and patch the
-    ///    `4..20` byte range.
-    ///
-    /// Returns the underlying buffer; `as_bytes()` is the wire payload.
+    /// Patches the Length field, computes and patches `Message-Authenticator`
+    /// if enabled, and writes the Response Authenticator into bytes `4..20`.
     #[must_use]
     pub fn seal_for(mut self, request_authenticator: &[u8; 16], secret: &[u8]) -> PacketBuffer {
         self.buf.patch_length();
@@ -764,7 +673,10 @@ mod tests {
         // Minimum: tag(1) + salt(2) + one 16-byte ciphertext block = 19.
         assert!(val.len() >= 3 + 16, "value too short: {} bytes", val.len());
         assert_eq!(val[0], tag, "tag byte preserved");
-        assert!(val[1] & 0x80 != 0, "salt MSB must be set per RFC 2868 §3.5");
+        assert!(
+            val[1] & 0x80 != 0,
+            "salt MSB must be set per RFC 2868 section 3.5"
+        );
 
         // Decrypt and verify plaintext.
         let salt = [val[1], val[2]];
@@ -804,7 +716,7 @@ mod tests {
 
     #[test]
     fn add_tunnel_password_wrong_packet_type_is_error() {
-        // Tunnel-Password is only permitted in Access-Accept (RFC 2868 §3.5).
+        // Tunnel-Password is only permitted in Access-Accept (RFC 2868 section 3.5).
         for code in [Code::ACCESS_REJECT, Code::ACCESS_CHALLENGE] {
             let mut reply = Reply::new(code, 1);
             let result = reply.add_tunnel_password(0, b"pass", &[0; 16], b"s");
@@ -843,7 +755,7 @@ mod tests {
         ]) {
             let val = vsa.value();
             // Vendor-Id (4) || Vendor-Type (1) || Vendor-Length (1)
-            // || Salt (2) || Encrypted-Key (≥ 16, multiple of 16).
+            // || Salt (2) || Encrypted-Key (>= 16, multiple of 16).
             assert!(val.len() >= 4 + 2 + 2 + 16, "value too short");
             let vendor_id = u32::from_be_bytes([val[0], val[1], val[2], val[3]]);
             assert_eq!(vendor_id, MS_VENDOR_ID, "Microsoft vendor id");
@@ -855,7 +767,7 @@ mod tests {
             );
             assert!(
                 val[6] & 0x80 != 0,
-                "salt MSB must be set per RFC 2548 §2.4.3"
+                "salt MSB must be set per RFC 2548 section 2.4.3"
             );
             let salt = [val[6], val[7]];
             let ciphertext = &val[8..];
@@ -895,7 +807,7 @@ mod tests {
     #[test]
     fn add_mppe_keys_uses_independent_salts() {
         // Even with identical Send and Recv keys, each VSA must carry
-        // an independently generated salt (RFC 2548 §2.4.3 requires
+        // an independently generated salt (RFC 2548 section 2.4.3 requires
         // freshness per attribute, not per packet).
         let secret = b"shared";
         let req_auth = [0u8; 16];
@@ -1017,13 +929,13 @@ mod tests {
         reply.add_eap_message(&eap).expect("fragments fit");
         let pkt = reply.seal_for(&[0u8; 16], b"shared");
 
-        // Inspect on-wire: every EAP-Message attribute is ≤253 bytes.
+        // Inspect on-wire: every EAP-Message attribute is <=253 bytes.
         let frags: Vec<&[u8]> = attributes::iter(pkt.attributes())
             .filter_map(Result::ok)
             .filter(|r| r.attribute_type() == super::super::eap::TYPE)
             .map(|r| r.value())
             .collect();
-        assert_eq!(frags.len(), 3, "600 bytes → 253 + 253 + 94");
+        assert_eq!(frags.len(), 3, "600 bytes -> 253 + 253 + 94");
         assert_eq!(frags[0].len(), 253);
         assert_eq!(frags[1].len(), 253);
         assert_eq!(frags[2].len(), 94);

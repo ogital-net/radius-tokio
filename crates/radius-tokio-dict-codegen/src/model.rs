@@ -46,20 +46,20 @@ pub enum ErrorKind {
     UnknownDirective(String),
     /// A directive was given the wrong number of fields.
     BadArity {
-        /// Directive name (`ATTRIBUTE`, `VALUE`, …).
+        /// Directive name (`ATTRIBUTE`, `VALUE`, ...).
         directive: &'static str,
         /// Number of fields required (minimum).
         expected: usize,
         /// Number of fields actually supplied.
         got: usize,
     },
-    /// Failed to parse an integer (attribute number, vendor id, value, …).
+    /// Failed to parse an integer (attribute number, vendor id, value, ...).
     BadInteger(String),
     /// Failed to parse a dotted attribute OID.
     BadOid(String),
-    /// Unrecognised type keyword in an `ATTRIBUTE` line.
+    /// Unrecognized type keyword in an `ATTRIBUTE` line.
     UnknownType(String),
-    /// Unrecognised flag in an `ATTRIBUTE` line.
+    /// Unrecognized flag in an `ATTRIBUTE` line.
     UnknownFlag(String),
     /// `END-VENDOR` did not match the open `BEGIN-VENDOR`.
     VendorMismatch {
@@ -108,7 +108,7 @@ impl fmt::Display for ErrorKind {
 /// concrete encoder/decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
-    /// UTF-8 text without a trailing NUL (RFC 8044 §3.4).
+    /// UTF-8 text without a trailing NUL (RFC 8044 section 3.4).
     String,
     /// Variable-length opaque bytes.
     Octets,
@@ -144,13 +144,13 @@ pub enum Type {
     Tlv,
     /// Vendor-Specific Attribute container (attribute 26).
     Vsa,
-    /// Extended-Vendor-Specific (RFC 6929 §2.4).
+    /// Extended-Vendor-Specific (RFC 6929 section 2.4).
     Evs,
-    /// RFC 6929 §2.1 extended attribute (one-byte continuation reserved).
+    /// RFC 6929 section 2.1 extended attribute (one-byte continuation reserved).
     Extended,
-    /// RFC 6929 §2.2 long-extended attribute (Flags byte includes `M` bit).
+    /// RFC 6929 section 2.2 long-extended attribute (Flags byte includes `M` bit).
     LongExtended,
-    /// Composite of fixed-layout subfields (RFC 8044 §3.13).
+    /// Composite of fixed-layout subfields (RFC 8044 section 3.13).
     Struct,
     /// Synonym for [`Type::Integer`] used in some vendor dictionaries (`uint32`).
     ///
@@ -163,7 +163,7 @@ impl Type {
     /// Parse a dictionary type token. Visible to the parser (sibling
     /// module) only.
     pub(super) fn parse(token: &str) -> Result<Type, ErrorKind> {
-        // `octets[N]` — fixed-length opaque field.
+        // `octets[N]` - fixed-length opaque field.
         if let Some(rest) = token.strip_prefix("octets[") {
             let n = rest
                 .strip_suffix(']')
@@ -194,7 +194,7 @@ impl Type {
             "long-extended" => Type::LongExtended,
             "struct" => Type::Struct,
             // `uint32` appears in some vendor dictionaries (e.g. Juniper);
-            // semantically identical to `integer` (RFC 8044 §3.1).
+            // semantically identical to `integer` (RFC 8044 section 3.1).
             "uint32" => Type::Uint32,
             other => return Err(ErrorKind::UnknownType(other.into())),
         })
@@ -206,20 +206,20 @@ impl Type {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // mirrors the dictionary flag set
 pub struct Flags {
-    /// `encrypt=N` — encryption scheme (1 = User-Password, 2 = Tunnel-Password,
-    /// 3 = Ascend, …). `None` means no encryption.
+    /// `encrypt=N` - encryption scheme (1 = User-Password, 2 = Tunnel-Password,
+    /// 3 = Ascend, ...). `None` means no encryption.
     pub encrypt: Option<u8>,
-    /// `has_tag` — RFC 2868 §3.5 tagged attribute.
+    /// `has_tag` - RFC 2868 section 3.5 tagged attribute.
     pub has_tag: bool,
-    /// `concat` — RFC 3579 §3.1 fragment concatenation (e.g. EAP-Message).
+    /// `concat` - RFC 3579 section 3.1 fragment concatenation (e.g. EAP-Message).
     pub concat: bool,
-    /// `array` — repeats indicate an ordered list (RFC 8044 §2.5).
+    /// `array` - repeats indicate an ordered list (RFC 8044 section 2.5).
     pub array: bool,
-    /// `virtual` — synthesised, never on the wire.
+    /// `virtual` - synthesized, never on the wire.
     pub virtual_: bool,
-    /// `internal` — server-internal bookkeeping attribute.
+    /// `internal` - server-internal bookkeeping attribute.
     pub internal: bool,
-    /// `secret` — value is sensitive and should not be logged.
+    /// `secret` - value is sensitive and should not be logged.
     pub secret: bool,
 }
 
@@ -232,13 +232,13 @@ pub struct Flags {
 pub struct Oid(pub Vec<u32>);
 
 impl Oid {
-    /// First component — i.e. the top-level attribute number.
+    /// Returns the first component (the top-level attribute number).
     #[must_use]
     pub fn root(&self) -> u32 {
         self.0[0]
     }
 
-    /// `true` for nested attributes (length > 1).
+    /// Returns `true` for nested attributes with more than one OID component.
     #[must_use]
     pub fn is_child(&self) -> bool {
         self.0.len() > 1
@@ -275,7 +275,7 @@ pub struct Attribute {
     pub flags: Flags,
 }
 
-/// Parsed `VALUE` directive — a named enumerator for an integer attribute.
+/// Parsed `VALUE` directive - a named enumerator for an integer attribute.
 #[derive(Debug, Clone)]
 pub struct Value {
     /// Owning attribute name (e.g. `Service-Type`).
@@ -298,7 +298,7 @@ pub struct Vendor {
     pub type_len: u8,
     /// Bytes used for the vendor-attribute length field. Default 1.
     pub length_len: u8,
-    /// `c` flag from `format=t,l,c` — continuation bit present.
+    /// `c` flag from `format=t,l,c` - continuation bit present.
     pub has_continuation: bool,
 }
 
@@ -318,13 +318,13 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
-    /// Build a vendor-name → vendor map.
+    /// Builds a map from vendor name to [`Vendor`].
     #[must_use]
     pub fn vendors_by_name(&self) -> BTreeMap<&str, &Vendor> {
         self.vendors.iter().map(|v| (v.name.as_str(), v)).collect()
     }
 
-    /// Build a vendor-id → vendor map.
+    /// Builds a map from vendor PEN to [`Vendor`].
     #[must_use]
     pub fn vendors_by_id(&self) -> BTreeMap<u32, &Vendor> {
         self.vendors.iter().map(|v| (v.id, v)).collect()

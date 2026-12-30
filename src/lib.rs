@@ -15,17 +15,17 @@ mod transport;
 pub use secret::SecretBytes;
 
 /// Constant-time byte-slice equality, backed by `CRYPTO_memcmp`.
-/// Use this in any handler or EAP inner method that compares a
-/// peer-supplied secret (password, MAC, response hash) against an
-/// expected value, to keep timing side-channels closed.
+///
+/// Use this in handlers or EAP inner methods when comparing a
+/// peer-supplied secret (password, MAC, or response hash) against an
+/// expected value.
 pub use crypto::ct_eq;
 /// Owning byte buffer that scrubs its contents on drop via
-/// `OPENSSL_cleanse`. Re-exported for use in handler-side identity
-/// stores and credential plumbing.
+/// `OPENSSL_cleanse`.
 pub use crypto::ZeroizingBytes;
 /// FreeRADIUS dictionary types and compile-time generated attribute tables.
 ///
-/// This re-exports the `radius-tokio-dict` crate so that consumers can use paths
+/// Re-exports the `radius-tokio-dict` crate so callers can use paths
 /// such as `radius_tokio::dict::rfc::attrs::USER_NAME`.
 pub use radius_tokio_dict as dict;
 #[macro_use]
@@ -33,26 +33,24 @@ mod obs;
 #[cfg(feature = "server")]
 pub mod server;
 
-// Re-export the TLS wrapper as a public submodule. Lives under
-// `crypto/` because it shares the same `aws-lc-sys` boundary, but
-// is consumer-visible because both roles and EAP need to configure it.
-// Available with the `tls` feature (also enabled by `radsec`), which turns on the
-// `ssl` feature of `aws-lc-sys`.
+/// Memory-BIO TLS context and connection wrappers backed by `aws-lc-sys`.
+///
+/// Available with the `tls` feature (also enabled by `radsec`).
 #[cfg(feature = "tls")]
 pub use crypto::tls;
 
-/// Sensible-defaults PKI helpers (CA + leaf issuance) for RadSec
-/// onboarding. Available with the `tls` feature (also enabled by `radsec`).
+/// PKI helpers (private CA and leaf certificate issuance) for RadSec
+/// deployments.
+///
+/// Available with the `tls` feature (also enabled by `radsec`).
 #[cfg(feature = "tls")]
 pub use crypto::pki;
 
-/// Cryptographically secure random byte source backed by aws-lc's
-/// `RAND_bytes`. Intended for nonces, EAP session identifiers, and
-/// any other consumer-side keying material that must be
-/// unpredictable.
+/// Cryptographically secure random byte generation backed by `RAND_bytes`.
 pub use crypto::rand;
 
-/// `MS-MPPE-Send-Key` and `MS-MPPE-Recv-Key` decryption for Access-Accept consumers.
+/// `MS-MPPE-Send-Key` and `MS-MPPE-Recv-Key` decryption for `Access-Accept`
+/// replies.
 pub use crypto::mppe;
 
 // Re-export the consumer-visible codec surface. The receive- and

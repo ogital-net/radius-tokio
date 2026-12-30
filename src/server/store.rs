@@ -2,24 +2,24 @@
 //!
 //! The store is the seam between the library's accept loop and the
 //! consumer's notion of "who is allowed to talk to me?". The library
-//! never assumes a fixed table — every inbound packet drives a fresh
+//! never assumes a fixed table - every inbound packet drives a fresh
 //! lookup, so adding, updating, or revoking a client is a property of
 //! the store implementation rather than a server reload.
 //!
 //! `lookup_udp` is intentionally async: a database-backed store can
 //! await its query, and an in-memory store can return immediately
-//! (`async { … }` compiles to a no-op state machine).
+//! (`async { ... }` compiles to a no-op state machine).
 //!
 //! # Terminology
 //!
-//! * **Peer** — the unresolved inbound entity, identified by what
+//! * **Peer** - the unresolved inbound entity, identified by what
 //!   the transport hands us:
 //!   * for UDP, the source [`SocketAddr`];
 //!   * for `RadSec`, the source [`SocketAddr`] **and** the
 //!     validated leaf `tls::PeerCertificate` (with the `radsec` feature).
-//! * **Client** — the resolved record (shared secret, policy
-//!   flags, …) the store maps a peer to. Every value of [`Client`]
-//!   in this crate refers to an authorised configuration entry —
+//! * **Client** - the resolved record (shared secret, policy
+//!   flags, ...) the store maps a peer to. Every value of [`Client`]
+//!   in this crate refers to an authorized configuration entry -
 //!   never to a raw wire address.
 
 use std::collections::HashMap;
@@ -36,7 +36,9 @@ use super::client::Client;
 /// Implementations must be `Send + Sync + 'static`: the server holds
 /// the store inside an `Arc` and shares it across all worker tasks.
 pub trait ClientStore: Send + Sync + 'static {
-    /// Optional nonblocking admission check on the UDP receive loop.
+    /// Performs an optional nonblocking admission check on the UDP receive
+    /// loop.
+    ///
     /// `Ready(None)` is a definitive denial. `Pending` defers to
     /// [`Self::lookup_udp`] on a bounded worker. Do not start I/O or
     /// register a waker here. Async stores need not implement this.
@@ -44,59 +46,37 @@ pub trait ClientStore: Send + Sync + 'static {
         Poll::Pending
     }
 
-    /// Resolve a UDP packet's source address to a [`Client`].
+    /// Resolves a UDP packet's source address to a [`Client`].
     ///
     /// Returning `None` causes the packet to be silently dropped per
-    /// RFC 2865 §3. Lookups may run concurrently for different datagrams.
+    /// RFC 2865 section 3. Lookups may run concurrently for different datagrams.
     fn lookup_udp(&self, src: SocketAddr) -> impl Future<Output = Option<Arc<Client>>> + Send;
 
-    /// Pre-handshake admission for a `RadSec` (RFC 6614)
-    /// connection.
+    /// Performs pre-handshake admission for a `RadSec` (RFC 6614) connection.
     ///
-    /// Called immediately after `accept()` on the TCP listener,
-    /// **before** any TLS bytes are read. Returning `false`
-    /// causes the connection to be closed with no TLS state
-    /// allocated — cheap DoS-resistance against unknown peers.
-    /// Returning `true` lets the mTLS handshake proceed; final
-    /// authorization happens post-handshake via
+    /// Called immediately after `accept()` on the TCP listener before any
+    /// TLS bytes are read. Returning `false` closes the connection without
+    /// allocating TLS state; returning `true` lets the mTLS handshake
+    /// proceed, with final authorization in
     /// [`Self::lookup_radsec_by_cert`].
     ///
-    /// The default implementation returns `false`, i.e. **denies
-    /// every peer**. This is deliberately conservative: a TLS
-    /// handshake costs an asymmetric key operation per attempt,
-    /// and an open admission policy turns every reachable RadSec
-    /// listener into an amplification target. Consumers must
-    /// override this method (typically with a CIDR allow-list,
-    /// per-IP rate limit, or both) before any peer can connect.
-    /// [`StaticClients`] provides an override that admits any
-    /// source IP matching a configured CIDR entry.
+    /// The default implementation returns `false` (denies every peer).
+    /// Override this method (for example with a CIDR allow-list or rate
+    /// limit) before accepting RadSec connections. [`StaticClients`] admits
+    /// any source IP matching a configured CIDR entry.
     #[cfg(feature = "radsec")]
     fn admit_radsec(&self, src: SocketAddr) -> impl Future<Output = bool> + Send {
         let _ = src;
         async { false }
     }
 
-    /// Post-handshake authorization for a `RadSec` connection.
+    /// Authorizes a `RadSec` connection after a successful mTLS handshake.
     ///
-    /// Called *after* a successful mTLS handshake against the
-    /// listener's trust store, with the peer's source address and
-    /// the leaf certificate it presented. Returning `None` causes
-    /// the connection to be torn down before any RADIUS frames are
-    /// exchanged.
-    ///
-    /// The returned [`Client`] supplies the shared secret used to
-    /// verify Request / Message authenticators on packets carried
-    /// over the connection. Implementations typically map the
-    /// peer's Subject DN, SAN, or SPKI fingerprint to a registered
-    /// client record — optionally cross-checked against the source
-    /// address (matching `radsecproxy`'s `verifyconfcert` policy).
-    ///
-    /// The default implementation rejects every peer, which means
-    /// a `RadSec` listener bound against a store that does not
-    /// override this method will close every connection after the
-    /// handshake completes — i.e. it is a no-op listener. Override
-    /// this method to enable authorization. [`StaticClients`]
-    /// provides an IP-only override that ignores the cert content.
+    /// Called with the peer's source address and presented leaf certificate.
+    /// Returning `None` tears down the connection before any RADIUS frames
+    /// are exchanged. The default implementation rejects every peer.
+    /// [`StaticClients`] provides an IP-only override that ignores the
+    /// certificate content.
     #[cfg(feature = "radsec")]
     fn lookup_radsec_by_cert(
         &self,
@@ -146,7 +126,7 @@ impl std::fmt::Display for CidrError {
 impl std::error::Error for CidrError {}
 
 impl IpCidr {
-    /// Build a new CIDR prefix. Host bits are masked off.
+    /// Creates a new CIDR prefix with host bits masked off.
     ///
     /// # Errors
     ///
@@ -173,13 +153,9 @@ impl IpCidr {
         })
     }
 
-    /// Convenience: a `/32` IPv4 or `/128` IPv6 entry for a single host.
-    ///
-    /// # Panics
-    ///
-    /// Never panics in practice — the prefix length is derived from
-    /// the address family, so it is always within bounds.
+    /// Creates a `/32` IPv4 or `/128` IPv6 entry matching a single host.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)] // full prefix length is always within address width
     pub fn host(address: IpAddr) -> Self {
         let prefix_len = match address {
             IpAddr::V4(_) => 32,
@@ -189,8 +165,9 @@ impl IpCidr {
         Self::new(address, prefix_len).expect("full-prefix CIDR is always valid")
     }
 
-    /// Returns `true` if `addr` is contained in this prefix. Mixing
-    /// address families always returns `false`.
+    /// Returns `true` if `addr` falls within this prefix.
+    ///
+    /// Mixing IPv4 and IPv6 always returns `false`.
     #[must_use]
     pub fn contains(&self, addr: IpAddr) -> bool {
         match (self.network, addr) {
@@ -200,7 +177,7 @@ impl IpCidr {
         }
     }
 
-    /// Prefix length in bits.
+    /// Returns the prefix length in bits.
     #[must_use]
     pub fn prefix_len(&self) -> u8 {
         self.prefix_len
@@ -245,7 +222,7 @@ enum StaticEntries {
 }
 
 impl StaticClients {
-    /// Begin building a static client table.
+    /// Creates a new [`StaticClientsBuilder`].
     #[must_use]
     pub fn builder() -> StaticClientsBuilder {
         StaticClientsBuilder {
@@ -273,22 +250,15 @@ impl ClientStore for StaticClients {
         std::future::ready(self.find(src.ip()).cloned())
     }
 
-    /// `StaticClients` admits a `RadSec` peer iff its source IP
-    /// matches a configured CIDR entry — a cheap pre-handshake
-    /// `DoS` filter for deployments where every NAS source IP is
-    /// known up front.
+    /// Admits a `RadSec` peer if its source IP matches a configured CIDR
+    /// entry.
     #[cfg(feature = "radsec")]
     fn admit_radsec(&self, src: SocketAddr) -> impl Future<Output = bool> + Send {
         std::future::ready(self.find(src.ip()).is_some())
     }
 
-    /// `StaticClients` resolves the post-handshake client by source
-    /// IP, ignoring the cert content beyond what TLS chain
-    /// validation already enforced. Suitable for deployments where
-    /// the source IP uniquely identifies each NAS; consumers who
-    /// want cert-derived identity (NAT'd peers, RFC 7585 dynamic
-    /// discovery, consortium proxies) should plug in their own
-    /// [`ClientStore`].
+    /// Resolves the post-handshake client by source IP, ignoring certificate
+    /// content beyond TLS chain validation.
     #[cfg(feature = "radsec")]
     fn lookup_radsec_by_cert(
         &self,
@@ -307,14 +277,14 @@ pub struct StaticClientsBuilder {
 }
 
 impl StaticClientsBuilder {
-    /// Add a `(cidr, client)` entry. Returns `self` for chaining.
+    /// Appends a `(cidr, client)` entry.
     #[must_use]
     pub fn add(mut self, cidr: IpCidr, client: Arc<Client>) -> Self {
         self.entries.push((cidr, client));
         self
     }
 
-    /// Finish building the table.
+    /// Builds the [`StaticClients`] table.
     #[must_use]
     pub fn build(self) -> StaticClients {
         let entries = if self.entries.len() >= 64
@@ -426,7 +396,7 @@ mod tests {
         // we poll it once with a no-op waker rather than pull in a
         // runtime just for this test.
         let hit = poll_now(store.lookup_udp(SocketAddr::new(v4("10.0.0.5"), 0))).expect("hit");
-        // First match wins — should be alpha (the /24).
+        // First match wins - should be alpha (the /24).
         assert_eq!(hit.id(), alpha.id());
 
         let hit = poll_now(store.lookup_udp(SocketAddr::new(v4("10.5.0.5"), 0))).expect("hit");

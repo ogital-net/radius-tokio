@@ -18,7 +18,7 @@
 //! `(peer, identifier)` and surfaces the result as a typed
 //! [`CoaOutcome`].
 //!
-//! This example does **not** spin up a real NAS — running it against
+//! This example does **not** spin up a real NAS - running it against
 //! `127.0.0.1:3799` will simply time out unless something is
 //! listening. The point is to show the call shape; for an end-to-end
 //! exchange against a mock NAS, see `tests/coa_originator.rs`.
@@ -58,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nas: SocketAddr = "127.0.0.1:3799".parse()?;
     let secret: &[u8] = b"shared-secret-with-nas";
 
-    // ─── CoA-Request ────────────────────────────────────────────────
+    // --- CoA-Request ------------------------------------------------
     //
     // Build the attribute list inline. The closure receives a
     // `PacketBuffer` already preloaded with a header and the
@@ -84,7 +84,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(other) => println!("CoA failed: {other}"),
     }
 
-    // ─── Disconnect-Request ─────────────────────────────────────────
+    // --- Disconnect-Request -----------------------------------------
     //
     // Same shape; the only differences are the request code (handled
     // by `send_disconnect`) and that consumers usually carry just

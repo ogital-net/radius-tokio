@@ -4,11 +4,11 @@
 //! `dict-*` Cargo features) and emits one source file per group into
 //! `$OUT_DIR`. Each group module exposes:
 //!
-//! - `pub mod attrs { … }` — typed `Attr<W*>` / `VsaAttr<W*>` /
+//! - `pub mod attrs { ... }` - typed `Attr<W*>` / `VsaAttr<W*>` /
 //!   `TlvAttr<W*>` / `VsaTlvAttr<W*>` const handles plus the
 //!   `pub const fn lookup` / `lookup_vsa` / `lookup_vendor` /
 //!   `lookup_tlv` dispatchers used by the crate-level lookup helpers;
-//! - `pub mod values { … }` — `#[repr(transparent)]` newtypes per
+//! - `pub mod values { ... }` - `#[repr(transparent)]` newtypes per
 //!   integer attribute carrying `VALUE` enumerators, plus a
 //!   `value_name` dispatcher.
 //!
@@ -17,7 +17,7 @@
 //! - `rfc` is hand-declared here because it lives outside
 //!   `dictionaries/vendor/` and we want a known-good module even when
 //!   no vendor features are selected.
-//! - Vendor modules (`cisco`, `aruba`, …) are auto-discovered by
+//! - Vendor modules (`cisco`, `aruba`, ...) are auto-discovered by
 //!   `build.rs` from `dictionaries/vendor/dictionary.*` and emitted
 //!   into `$OUT_DIR/vendor_mods.rs`, which we `include!` below.
 //!

@@ -1,4 +1,4 @@
-//! Password attribute encryption helpers (RFC 2865 §5.2, RFC 2868 §3.5).
+//! Password attribute encryption helpers (RFC 2865 section 5.2, RFC 2868 section 3.5).
 //!
 //! Both schemes use chained MD5 to XOR-encrypt 16-byte blocks. Tunnel-Password
 //! differs by prepending a 1-byte length field to the plaintext and seeding
@@ -6,7 +6,7 @@
 
 use super::md5;
 
-/// Max plaintext length for User-Password (RFC 2865 §5.2).
+/// Max plaintext length for User-Password (RFC 2865 section 5.2).
 const USER_PASSWORD_MAX: usize = 128;
 
 /// Max ciphertext length for Tunnel-Password given a single RADIUS attribute.
@@ -41,7 +41,7 @@ fn chain_hash(secret: &[u8], prev: &[u8; 16]) -> [u8; 16] {
     ctx.finalize()
 }
 
-// ---- User-Password (RFC 2865 §5.2) -----------------------------------------
+// ---- User-Password (RFC 2865 section 5.2) -----------------------------------------
 
 /// Encrypts a User-Password attribute value.
 ///
@@ -87,10 +87,10 @@ pub(crate) fn user_password_encrypt(
 ///
 /// # RFC 2865 trailing-null ambiguity
 ///
-/// Per RFC 2865 §5.2 the encoder right-pads the password with NUL
+/// Per RFC 2865 section 5.2 the encoder right-pads the password with NUL
 /// bytes to a 16-byte boundary and the receiver MUST strip trailing
 /// NULs. A password whose own bytes end in `\0` therefore cannot
-/// round-trip — `b"abc\0"` decrypts to `b"abc"`. This is a property
+/// round-trip - `b"abc\0"` decrypts to `b"abc"`. This is a property
 /// of the protocol, not of this implementation; consumers that need
 /// to support binary credentials should use a different attribute
 /// (e.g. EAP) rather than User-Password.
@@ -137,7 +137,7 @@ pub(crate) fn user_password_decrypt(
     Ok(super::ZeroizingBytes::new(out))
 }
 
-// ---- Tunnel-Password (RFC 2868 §3.5) ----------------------------------------
+// ---- Tunnel-Password (RFC 2868 section 3.5) ----------------------------------------
 
 /// Encrypts a Tunnel-Password attribute value, generating a fresh
 /// salt internally.
@@ -145,7 +145,7 @@ pub(crate) fn user_password_decrypt(
 /// `password` must be at most 239 bytes. Returns `(salt, ciphertext)`;
 /// the caller writes the attribute as
 /// `tag || salt || ciphertext`. The salt's MSB-set requirement
-/// (RFC 2868 §3.5) and the cryptographic requirement that salts be
+/// (RFC 2868 section 3.5) and the cryptographic requirement that salts be
 /// unpredictable per packet are both handled here.
 pub(crate) fn tunnel_password_encrypt(
     password: &[u8],
@@ -158,7 +158,7 @@ pub(crate) fn tunnel_password_encrypt(
 }
 
 /// Generate a fresh 2-byte Tunnel-Password salt with the MSB of the
-/// first byte set, as required by RFC 2868 §3.5. The remaining 15
+/// first byte set, as required by RFC 2868 section 3.5. The remaining 15
 /// bits come from the system CSPRNG.
 pub(crate) fn generate_salt() -> [u8; 2] {
     use std::mem::MaybeUninit;
@@ -170,7 +170,7 @@ pub(crate) fn generate_salt() -> [u8; 2] {
     salt
 }
 
-/// Deterministic Tunnel-Password encrypt — `salt` is supplied by the
+/// Deterministic Tunnel-Password encrypt - `salt` is supplied by the
 /// caller. Crate-internal callers must set the salt's high bit and ensure
 /// salts are unique within each packet. Tests also use this entry point
 /// to pin known-answer vectors.
@@ -186,7 +186,7 @@ pub(crate) fn tunnel_password_encrypt_with_salt(
     );
     debug_assert!(
         salt[0] & 0x80 != 0,
-        "tunnel password salt MSB must be set (RFC 2868 §3.5)"
+        "tunnel password salt MSB must be set (RFC 2868 section 3.5)"
     );
 
     // Plaintext = [1-byte password length] || password || zero padding,
@@ -436,9 +436,9 @@ mod tests {
         );
     }
 
-    // ---- Boundary cases that have historically tripped RADIUS ports --------
+    // ---- Boundary cases for length-limited RADIUS fields -----------------
 
-    /// User-Password at exactly the RFC 2865 §5.2 maximum: 128 bytes
+    /// User-Password at exactly the RFC 2865 section 5.2 maximum: 128 bytes
     /// of password produce 128 bytes of ciphertext (eight 16-byte
     /// blocks), and the receiver must accept and round-trip it.
     #[test]
@@ -453,7 +453,7 @@ mod tests {
         assert_eq!(pt.as_bytes(), password.as_slice());
     }
 
-    /// Documents the RFC 2865 §5.2 trailing-NUL ambiguity: a password
+    /// Documents the RFC 2865 section 5.2 trailing-NUL ambiguity: a password
     /// whose own bytes end in `\0` cannot be distinguished from
     /// padding and so does not round-trip. This test exists so that
     /// any future "fix" that removes the trim breaks loudly here
@@ -489,7 +489,7 @@ mod tests {
         }
     }
 
-    /// Tunnel-Password at the RFC 2868 §3.5 maximum: 239 bytes of
+    /// Tunnel-Password at the RFC 2868 section 3.5 maximum: 239 bytes of
     /// password (length byte + payload + zero pad fits in the 240-
     /// byte ciphertext ceiling).
     #[test]
@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(pt.as_bytes(), password.as_slice());
 
         // Now craft a ciphertext whose decrypted first byte is 16
-        // (== ciphertext_len) — must be rejected.
+        // (== ciphertext_len) - must be rejected.
         let mut seed = Vec::new();
         seed.extend_from_slice(secret);
         seed.extend_from_slice(&auth);
@@ -571,7 +571,7 @@ mod tests {
 
     /// The public [`tunnel_password_encrypt`] entry point must always
     /// emit a salt with the high bit of the first byte set
-    /// (RFC 2868 §3.5) and the result must round-trip through
+    /// (RFC 2868 section 3.5) and the result must round-trip through
     /// `tunnel_password_decrypt`.
     #[test]
     fn tunnel_password_public_entry_round_trips_with_generated_salt() {
@@ -585,9 +585,9 @@ mod tests {
     }
 
     /// The salt generator must actually draw fresh randomness rather
-    /// than returning a constant. We can't push hard on uniqueness —
-    /// only 15 bits are random (the high bit is fixed) so the
-    /// birthday bound is ≈ 2¹⁵ᐟ² ≈ 181 draws — but a handful of
+    /// than returning a constant. We can't push hard on uniqueness:
+    /// only 15 bits are random (the high bit is fixed), so the
+    /// birthday bound is about 2^15.2, or 181 draws. A handful of
     /// distinct values across a small sample rules out the
     /// "always returns the same byte" failure mode.
     #[test]
@@ -600,7 +600,7 @@ mod tests {
             assert_eq!(salt[0] & 0x80, 0x80);
             seen.insert(salt);
         }
-        // 8 draws over 2^15 buckets: P(all equal) ≈ 2⁻¹⁰⁵.
+        // 8 draws over 2^15 buckets: P(all equal) is about 2^(-105).
         assert!(
             seen.len() > 1,
             "salt generator returned the same value 8 times in a row",

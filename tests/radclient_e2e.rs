@@ -115,7 +115,7 @@ async fn radclient_blast_radius_check_passes() {
                 // -b: mandate Blast RADIUS / Message-Authenticator checks
                 //     on the reply. This is the whole point of the test.
                 // -x: verbose; surfaces decode failures in CI logs.
-                // -r 1, -t 2: one try, two-second timeout — keep the
+                // -r 1, -t 2: one try, two-second timeout - keep the
                 //     suite snappy if the server misbehaves.
                 .args([
                     "-b",
@@ -160,7 +160,7 @@ async fn radclient_blast_radius_check_passes() {
     // radclient prints decoded reply attributes one-per-line; with
     // `dictionary.cisco` loaded (FreeRADIUS's default dict tree) the
     // VSA is rendered by name. If the dictionary isn't on this host,
-    // the line will be `Vendor-9-Attr-1 = ...` instead — accept
+    // the line will be `Vendor-9-Attr-1 = ...` instead - accept
     // either spelling so the test stays portable.
     let avpair_named = stdout.contains("Cisco-AVPair = \"shell:priv-lvl=15\"");
     let avpair_raw = stdout.contains("shell:priv-lvl=15");

@@ -1,9 +1,9 @@
 //! Safe wrapper for HMAC-SHA1.
 //!
-//! HMAC-SHA1 is not used by the bare RADIUS wire protocol — RFC 3579
-//! pins Message-Authenticator to HMAC-MD5 — but it is the keyed-MAC
-//! primitive several EAP methods (EAP-AKA RFC 4187 §6.3, EAP-SIM
-//! RFC 4186 §10.4, EAP-FAST RFC 4851 §5.5) and the RFC 2548
+//! HMAC-SHA1 is not used by the bare RADIUS wire protocol - RFC 3579
+//! pins Message-Authenticator to HMAC-MD5 - but it is the keyed-MAC
+//! primitive several EAP methods (EAP-AKA RFC 4187 section 6.3, EAP-SIM
+//! RFC 4186 section 10.4, EAP-FAST RFC 4851 section 5.5) and the RFC 2548
 //! MS-MPPE-{Send,Recv}-Key key-wrap derivation reach for, so we
 //! expose it here for use by the companion `radius-tokio-eap` crate
 //! and out-of-tree handlers.
@@ -29,18 +29,17 @@ pub struct HmacSha1 {
 }
 
 impl HmacSha1 {
-    /// Initialise a new HMAC-SHA1 context with the given `key`.
+    /// Initializes a new HMAC-SHA1 context with `key`.
     ///
-    /// `key` may be any length; the underlying implementation
-    /// pre-hashes keys longer than the SHA-1 block size per
-    /// RFC 2104 §2.
+    /// `key` may be any length; keys longer than the SHA-1 block size are
+    /// pre-hashed per RFC 2104 section 2.
     #[must_use]
     pub fn new(key: &[u8]) -> Self {
         // SAFETY: HMAC_CTX is a C struct with no padding invariants;
         // zeroing it is the correct initial state, equivalent to
         // HMAC_CTX_init.
         let mut ctx = unsafe { MaybeUninit::<HMAC_CTX>::zeroed().assume_init() };
-        // SAFETY: ctx is zero-initialised. key is valid for key.len()
+        // SAFETY: ctx is zero-initialized. key is valid for key.len()
         // bytes. EVP_sha1() returns a pointer to a static, immutable
         // EVP_MD object and never returns NULL. impl_ is NULL (use
         // the default engine).
@@ -57,20 +56,20 @@ impl HmacSha1 {
         Self { ctx }
     }
 
-    /// Feed `data` into the running HMAC. May be called any number of times.
+    /// Feeds `data` into the running HMAC. May be called any number of times.
     pub fn update(&mut self, data: &[u8]) {
-        // SAFETY: ctx is initialised and not yet finalised. data is a
+        // SAFETY: ctx is initialized and not yet finalized. data is a
         // valid slice for the duration of this call.
         let ret = unsafe { HMAC_Update(&raw mut self.ctx, data.as_ptr(), data.len()) };
         assert_eq!(ret, 1, "HMAC_Update failed");
     }
 
-    /// Finalise the HMAC and return the 20-byte tag.
+    /// Finalizes the HMAC and returns the 20-byte tag.
     #[must_use]
     pub fn finalize(mut self) -> [u8; TAG_LEN] {
         let mut tag = [0u8; TAG_LEN];
         let mut out_len: std::os::raw::c_uint = 0;
-        // SAFETY: ctx is initialised and not previously finalised.
+        // SAFETY: ctx is initialized and not previously finalized.
         // tag is exactly the SHA-1 digest size.
         let ret = unsafe { HMAC_Final(&raw mut self.ctx, tag.as_mut_ptr(), &raw mut out_len) };
         assert_eq!(ret, 1, "HMAC_Final failed");
@@ -81,14 +80,13 @@ impl HmacSha1 {
 
 impl Drop for HmacSha1 {
     fn drop(&mut self) {
-        // SAFETY: ctx is initialised. HMAC_CTX_cleanup is idempotent
+        // SAFETY: ctx is initialized. HMAC_CTX_cleanup is idempotent
         // and safe to call even after HMAC_Final has run.
         unsafe { HMAC_CTX_cleanup(&raw mut self.ctx) };
     }
 }
 
-/// Convenience one-shot helper. Equivalent to
-/// `let mut h = HmacSha1::new(key); h.update(data); h.finalize()`.
+/// Computes the 20-byte HMAC-SHA1 tag of `data` under `key` in one call.
 #[must_use]
 pub fn compute(key: &[u8], data: &[u8]) -> [u8; TAG_LEN] {
     let mut h = HmacSha1::new(key);
@@ -110,7 +108,7 @@ mod tests {
             })
     }
 
-    // RFC 2202 §3 HMAC-SHA-1 test vectors.
+    // RFC 2202 section 3 HMAC-SHA-1 test vectors.
     #[test]
     fn rfc2202_test_case_1() {
         let key = [0x0bu8; 20];

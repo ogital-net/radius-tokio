@@ -2,14 +2,14 @@
 //!
 //! DES is cryptographically broken. Its use here is limited to the
 //! MS-CHAP wire format (RFC 2433 / RFC 2759) where the `DesEncrypt`
-//! helper requires it for the `ChallengeResponse` function (§8.5).
+//! helper requires it for the `ChallengeResponse` function (section 8.5).
 //!
 //! Only the subset needed by MS-CHAP is exposed:
 //!
-//! * [`DesKey::from_56bits`] — expand a 7-byte (56-bit) key to the
+//! * [`DesKey::from_56bits`] - expand a 7-byte (56-bit) key to the
 //!   8-byte DES key format with odd parity, then compute the key
 //!   schedule.
-//! * [`DesKey::ecb_encrypt`] — encrypt a single 8-byte block (ECB,
+//! * [`DesKey::ecb_encrypt`] - encrypt a single 8-byte block (ECB,
 //!   no padding).
 
 use std::mem::MaybeUninit;
@@ -22,8 +22,8 @@ use aws_lc_sys::{
 /// A single-DES key schedule derived from 7 bytes of key material.
 ///
 /// Constructed via [`DesKey::from_56bits`]. The only DES primitive
-/// used by MS-CHAP's `ChallengeResponse` function (RFC 2759 §8.5 /
-/// RFC 2433 §A.5).
+/// used by MS-CHAP's `ChallengeResponse` function (RFC 2759 section 8.5 /
+/// RFC 2433 section A.5).
 pub(crate) struct DesKey {
     schedule: DES_key_schedule,
 }
@@ -33,7 +33,7 @@ impl DesKey {
     /// material.
     ///
     /// The 56 bits are spread into the high 7 bits (`[7:1]`) of each
-    /// output byte (RFC 2759 §9.3 / FIPS PUB 46-2), bit 0 of each
+    /// output byte (RFC 2759 section 9.3 / FIPS PUB 46-2), bit 0 of each
     /// byte is then set to odd parity by `DES_set_odd_parity`, and
     /// the resulting 8-byte key is passed to `DES_set_key_unchecked`
     /// to fill the key schedule.
@@ -84,7 +84,7 @@ impl DesKey {
 /// positions `[7:1]`, leaving position `[0]` as zero. The caller
 /// should pass the result to `DES_set_odd_parity` before scheduling.
 ///
-/// The mapping, illustrated in RFC 2759 §9.3:
+/// The mapping, illustrated in RFC 2759 section 9.3:
 ///
 /// ```text
 /// out[0] bits[7:1] = key56[0] bits[7:1]
@@ -111,7 +111,7 @@ mod tests {
     use super::*;
 
     // ---------------------------------------------------------------
-    // Key expansion — RFC 2759 §9.3 known-answer test.
+    // Key expansion - RFC 2759 section 9.3 known-answer test.
     //
     // The section gives two "raw" (7-byte) DES keys derived from the
     // NT password hash of "MyPw" and their parity-corrected 8-byte
@@ -144,7 +144,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------
-    // ChallengeResponse — RFC 2759 §9.2 known-answer test.
+    // ChallengeResponse - RFC 2759 section 9.2 known-answer test.
     //
     // The section traces a complete MS-CHAPv2 exchange for user
     // "User" / password "clientPass".  We verify each of the three

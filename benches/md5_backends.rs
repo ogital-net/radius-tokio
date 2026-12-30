@@ -1,13 +1,13 @@
 //! Head-to-head benchmark of the MD5 block compressors available to this crate:
 //!
-//! * `aws-lc-sys`'s `MD5_Transform` — the fallback used when the
+//! * `aws-lc-sys`'s `MD5_Transform` - the fallback used when the
 //!   `fast-md5` feature is off.
-//! * `fast_md5::transform` — the architecture-dispatch entry point from the
+//! * `fast_md5::transform` - the architecture-dispatch entry point from the
 //!   [`fast-md5`](https://crates.io/crates/fast-md5) crate (hand-written
 //!   `x86_64`/`aarch64` assembly, portable Rust fallback). On by default.
 //!
-//! Both benches drive the raw block-compression function directly —
-//! no init/finalize overhead — so the numbers reflect pure compression work.
+//! Both benches drive the raw block-compression function directly -
+//! no init/finalize overhead - so the numbers reflect pure compression work.
 //!
 //! Run with:
 //!

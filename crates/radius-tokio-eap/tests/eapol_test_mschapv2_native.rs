@@ -108,7 +108,7 @@ async fn eapol_test_mschapv2_native_succeeds() {
 
         let output = Command::new("eapol_test")
             // -n: don't expect MPPE keys (bare EAP-MSCHAPv2 derives none)
-            // -t 5: short timeout — the conversation is local
+            // -t 5: short timeout - the conversation is local
             // -r 0: don't re-authenticate
             .args([
                 "-c",

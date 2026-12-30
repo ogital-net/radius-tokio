@@ -40,11 +40,11 @@ impl std::fmt::Display for MppeError {
 
 impl std::error::Error for MppeError {}
 
-/// Decrypt one `MS-MPPE-Send-Key` or `MS-MPPE-Recv-Key` value.
+/// Decrypts one `MS-MPPE-Send-Key` or `MS-MPPE-Recv-Key` value.
 ///
 /// `value` contains the two-byte salt followed by encrypted key blocks.
-/// `request_authenticator` must come from the original Access-Request, not
-/// the reply header. Client consumers can obtain it from
+/// `request_authenticator` must come from the original `Access-Request`, not
+/// the reply header. Client callers can obtain it from
 /// `client::Response::request_authenticator()`.
 ///
 /// Use the exchange's shared secret (`b"radsec"` for RFC 6614). Plaintext
@@ -52,6 +52,7 @@ impl std::error::Error for MppeError {}
 /// decrypt is not an integrity check; verify the response before calling.
 ///
 /// # Errors
+///
 /// Returns [`MppeError`] for an invalid salt, ciphertext size, or embedded
 /// key length. No allocation is made for invalid ciphertext sizes.
 pub fn mppe_key_decrypt(

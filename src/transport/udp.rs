@@ -15,7 +15,7 @@ use crate::{CodecError, PacketBuffer};
 /// Share with `Arc`. Cancellation releases the pending identifier. UDP
 /// retries resend identical bytes (except `Status-Server`, which sends
 /// a fresh probe with a new Identifier and Request Authenticator per
-/// RFC 5997 §4.1); invalid replies never complete a request.
+/// RFC 5997 section 4.1); invalid replies never complete a request.
 pub struct UdpClient {
     socket: Arc<UdpSocket>,
     registry: Arc<Registry>,
@@ -34,10 +34,11 @@ impl std::fmt::Debug for UdpClient {
 }
 
 impl UdpClient {
-    /// Bind a UDP socket and start its response reader.
+    /// Binds a UDP socket and starts its response reader task.
     ///
     /// # Errors
-    /// Returns socket binding errors.
+    ///
+    /// Returns any socket binding error.
     pub async fn bind(local: SocketAddr, config: ClientConfig) -> io::Result<Self> {
         let socket = Arc::new(UdpSocket::bind(local).await?);
         let registry = Arc::new(Registry::new(
@@ -53,20 +54,23 @@ impl UdpClient {
         })
     }
 
-    /// Bound local endpoint.
+    /// Returns the bound local socket address.
     ///
     /// # Errors
-    /// Forwards socket address lookup errors.
+    ///
+    /// Forwards any error from `UdpSocket::local_addr`.
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.socket.local_addr()
     }
 
-    /// Send a request and await a verified response.
+    /// Sends a request and awaits a verified response.
     ///
     /// The shared secret is copied into scrubbed exchange-owned storage.
-    /// Use a fresh request after Access-Challenge, echoing its State value.
+    /// Use a fresh request after `Access-Challenge`, echoing its `State`
+    /// attribute.
     ///
     /// # Errors
+    ///
     /// Returns encoding, concurrency, socket, deadline, or closure errors.
     pub async fn send(
         &self,

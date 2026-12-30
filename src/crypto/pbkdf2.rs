@@ -1,9 +1,9 @@
-//! Safe wrapper for PBKDF2 (RFC 2898 §5.2 / RFC 8018 §5.2).
+//! Safe wrapper for PBKDF2 (RFC 2898 section 5.2 / RFC 8018 section 5.2).
 //!
 //! PBKDF2 is the password-stretching KDF behind the bulk of
 //! pre-shared-key derivations adjacent to RADIUS deployments:
 //!
-//! * **WPA/WPA2-Personal (IEEE 802.11i §F.4.1)** — `PMK = PBKDF2-HMAC-SHA1(
+//! * **WPA/WPA2-Personal (IEEE 802.11i section F.4.1)** - `PMK = PBKDF2-HMAC-SHA1(
 //!   passphrase, SSID, 4096, 32)`. The same construction underpins
 //!   per-user PSK schemes (PPSK / DPSK / MPSK) shipped by Aruba,
 //!   Ruckus, Cisco Meraki, Extreme, and most other enterprise APs:
@@ -24,44 +24,40 @@
 //! take the passphrase, salt, iteration count, and an output buffer
 //! sized by the caller to the desired key length. The output buffer
 //! is filled in place; PBKDF2 has no inherent maximum output size
-//! beyond `(2^32 − 1) × hLen` octets and we do not impose one.
+//! beyond `(2^32 - 1) x hLen` octets and we do not impose one.
 //!
 //! # Iteration counts
 //!
 //! Choose iteration counts at the call site, not here. Reference
 //! points: WPA/WPA2-Personal mandates 4096; OWASP 2023 cheat-sheet
-//! recommends ≥ 600 000 for HMAC-SHA-256 password verification.
+//! recommends >= 600 000 for HMAC-SHA-256 password verification.
 //! Passing zero panics rather than silently returning the salt.
 
 use std::ffi::c_char;
 
 use aws_lc_sys::{EVP_sha1, EVP_sha256, PKCS5_PBKDF2_HMAC};
 
-/// Derive `out.len()` bytes of key material using PBKDF2-HMAC-SHA1.
+/// Derives `out.len()` bytes of key material using PBKDF2-HMAC-SHA1.
 ///
-/// This is the variant Wi-Fi PSK / PPSK / DPSK / MPSK derivations
-/// use (IEEE 802.11i §F.4.1: `PMK = PBKDF2-HMAC-SHA1(passphrase,
+/// This is the variant used by Wi-Fi PSK / PPSK / DPSK / MPSK derivations
+/// (IEEE 802.11i section F.4.1: `PMK = PBKDF2-HMAC-SHA1(passphrase,
 /// SSID, 4096, 32)`).
 ///
 /// # Panics
 ///
-/// Panics if `iterations` is zero (zero iterations would emit raw
-/// salt bytes and is always a caller bug). Also panics if the
-/// underlying `PKCS5_PBKDF2_HMAC` call fails, which aws-lc only
-/// reports for allocation failure on absurdly large output lengths.
+/// Panics if `iterations` is zero or if `PKCS5_PBKDF2_HMAC` fails.
 pub fn hmac_sha1(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
     derive(password, salt, iterations, Digest::Sha1, out);
 }
 
-/// Derive `out.len()` bytes of key material using PBKDF2-HMAC-SHA256.
+/// Derives `out.len()` bytes of key material using PBKDF2-HMAC-SHA256.
 ///
 /// Preferred over [`hmac_sha1`] for new password-verification or
-/// key-derivation work; required by some recent vendor PSK
-/// derivation schemes and by FIPS-140-3-aligned deployments.
+/// key-derivation uses.
 ///
 /// # Panics
 ///
-/// As for [`hmac_sha1`].
+/// Panics if `iterations` is zero or if `PKCS5_PBKDF2_HMAC` fails.
 pub fn hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
     derive(password, salt, iterations, Digest::Sha256, out);
 }
@@ -81,7 +77,7 @@ fn derive(password: &[u8], salt: &[u8], iterations: u32, digest: Digest, out: &m
     // pointers and never NULL. password/salt are valid slices for
     // their lengths; out is a valid mutable slice for out.len()
     // bytes. The aws-lc C signature takes password as `c_char` but
-    // treats the bytes as opaque key material — the cast is the
+    // treats the bytes as opaque key material - the cast is the
     // standard PBKDF2 invocation pattern.
     let md = unsafe {
         match digest {
@@ -120,7 +116,7 @@ mod tests {
             })
     }
 
-    // RFC 6070 §2 PBKDF2-HMAC-SHA-1 test vectors.
+    // RFC 6070 section 2 PBKDF2-HMAC-SHA-1 test vectors.
     #[test]
     fn rfc6070_iter_1() {
         let mut out = [0u8; 20];
@@ -162,7 +158,7 @@ mod tests {
         );
     }
 
-    // RFC 7914 §11 PBKDF2-HMAC-SHA-256 test vector
+    // RFC 7914 section 11 PBKDF2-HMAC-SHA-256 test vector
     // ("passwd"/"salt"/1/64).
     #[test]
     fn rfc7914_pbkdf2_sha256() {
@@ -182,7 +178,7 @@ mod tests {
     #[test]
     fn empty_output_is_noop() {
         // No assertion on iterations==0 because we still bail before
-        // calling aws-lc when output is empty — exercise the path.
+        // calling aws-lc when output is empty - exercise the path.
         let mut out: [u8; 0] = [];
         hmac_sha1(b"pw", b"salt", 1, &mut out);
         hmac_sha256(b"pw", b"salt", 1, &mut out);

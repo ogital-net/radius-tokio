@@ -1,9 +1,9 @@
 //! EAP-TTLS (RFC 5281) outer state machine.
 //!
 //! EAP-TTLS wraps a Diameter-style *AVP* exchange inside a
-//! server-authenticated TLS tunnel. Unlike PEAP — where the
-//! inner conversation is a nested EAP method — EAP-TTLS carries
-//! plain RADIUS/Diameter attribute–value pairs over the TLS
+//! server-authenticated TLS tunnel. Unlike PEAP - where the
+//! inner conversation is a nested EAP method - EAP-TTLS carries
+//! plain RADIUS/Diameter attribute-value pairs over the TLS
 //! record stream. The simplest and most common inner method is
 //! PAP: the peer sends a `User-Name` AVP plus a `User-Password`
 //! AVP, the server verifies the password, and the outer
@@ -11,11 +11,11 @@
 //!
 //! # Wire shape
 //!
-//! Outer EAP frames are identical to EAP-TLS / PEAP — same
+//! Outer EAP frames are identical to EAP-TLS / PEAP - same
 //! [`crate::framing`] envelope, only the EAP `Type` byte differs
 //! ([`radius_tokio::eap::Type::TTLS`] = 21).
 //!
-//! Inner AVPs follow RFC 5281 §10.1:
+//! Inner AVPs follow RFC 5281 section 10.1:
 //!
 //! ```text
 //!  0                   1                   2                   3
@@ -31,16 +31,16 @@
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 //! ```
 //!
-//! * **AVP Code** — 32-bit code (Diameter AVP code or RADIUS attr).
-//! * **V** — Vendor-Id present (header is 12 bytes instead of 8).
-//! * **M** — Mandatory: the peer must understand this AVP or fail.
-//! * **AVP Length** — total length including header, *excluding*
+//! * **AVP Code** - 32-bit code (Diameter AVP code or RADIUS attr).
+//! * **V** - Vendor-Id present (header is 12 bytes instead of 8).
+//! * **M** - Mandatory: the peer must understand this AVP or fail.
+//! * **AVP Length** - total length including header, *excluding*
 //!   the trailing zero-padding that round-trips it to a 4-byte
 //!   boundary.
 //!
 //! # Keying material
 //!
-//! RFC 5281 §11.1: 64-byte MSK + 64-byte EMSK are exported from
+//! RFC 5281 section 11.1: 64-byte MSK + 64-byte EMSK are exported from
 //! the TLS session using the RFC 5705 exporter with label
 //! `"ttls keying material"` and an empty context. `wpa_supplicant`
 //! uses the same label for both TLS 1.2 and TLS 1.3.
@@ -72,30 +72,30 @@ use crate::Error;
 pub use crate::tls_tunnel::{DEFAULT_FRAME_MTU, EMSK_LEN, MSK_LEN};
 
 /// TLS exporter label for EAP-TTLS keying material (RFC 5281
-/// §11.1). `wpa_supplicant` uses the same label for both TLS 1.2
+/// section 11.1). `wpa_supplicant` uses the same label for both TLS 1.2
 /// and TLS 1.3.
 pub const EXPORTER_LABEL: &str = "ttls keying material";
 
 // RFC 2865 / 5281 AVP codes the inner methods care about.
-/// RADIUS / Diameter `User-Name` AVP code (RFC 2865 §5.1).
+/// RADIUS / Diameter `User-Name` AVP code (RFC 2865 section 5.1).
 pub const AVP_USER_NAME: u32 = 1;
-/// RADIUS / Diameter `User-Password` AVP code (RFC 2865 §5.2). In
+/// RADIUS / Diameter `User-Password` AVP code (RFC 2865 section 5.2). In
 /// EAP-TTLS the password is carried in cleartext (TLS protects
 /// it) padded with NUL bytes to a 16-byte boundary.
 pub const AVP_USER_PASSWORD: u32 = 2;
-/// RADIUS / Diameter `CHAP-Password` AVP code (RFC 2865 §5.3).
+/// RADIUS / Diameter `CHAP-Password` AVP code (RFC 2865 section 5.3).
 pub const AVP_CHAP_PASSWORD: u32 = 3;
-/// RADIUS / Diameter `CHAP-Challenge` AVP code (RFC 2865 §5.40).
+/// RADIUS / Diameter `CHAP-Challenge` AVP code (RFC 2865 section 5.40).
 pub const AVP_CHAP_CHALLENGE: u32 = 60;
-/// RADIUS / Diameter `EAP-Message` AVP code (RFC 3579 §3.1).
+/// RADIUS / Diameter `EAP-Message` AVP code (RFC 3579 section 3.1).
 pub const AVP_EAP_MESSAGE: u32 = 79;
 
-/// AVP `V` flag — Vendor-Id present.
+/// AVP `V` flag - Vendor-Id present.
 const AVP_FLAG_V: u8 = 0b1000_0000;
-/// AVP `M` flag — Mandatory.
+/// AVP `M` flag - Mandatory.
 const AVP_FLAG_M: u8 = 0b0100_0000;
 
-/// One Diameter / RADIUS attribute–value pair as carried inside
+/// One Diameter / RADIUS attribute-value pair as carried inside
 /// the EAP-TTLS tunnel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Avp {
@@ -112,22 +112,19 @@ pub struct Avp {
 }
 
 impl Avp {
-    /// Borrow the payload.
+    /// Borrows the AVP payload with header and padding stripped.
     #[must_use]
     pub fn data(&self) -> &[u8] {
         &self.data
     }
 }
 
-/// Parse a concatenated stream of AVPs (RFC 5281 §10.1).
-///
-/// Returns `Error::Framing` on a malformed AVP (truncated header,
-/// length-field smaller than the header, length running past the
-/// buffer end).
+/// Parses a concatenated stream of AVPs (RFC 5281 section 10.1).
 ///
 /// # Errors
 ///
-/// Returns [`Error::Framing`] on any of the parse failures above.
+/// Returns [`Error::Framing`] on a truncated header, a length field smaller
+/// than the header, or a length extending past the buffer end.
 pub fn parse_avps(mut bytes: &[u8]) -> Result<Vec<Avp>, Error> {
     let mut out = Vec::new();
     while !bytes.is_empty() {
@@ -180,17 +177,16 @@ pub fn parse_avps(mut bytes: &[u8]) -> Result<Vec<Avp>, Error> {
 /// Multi-round inner exchanges (e.g. CHAP-challenge round-trips,
 /// tunneled EAP) are supported via [`TtlsInnerOutcome::Continue`].
 pub trait TtlsInner: Send {
-    /// Verified username to expose after the inner method succeeds.
+    /// Returns the verified username to expose after the inner method
+    /// succeeds.
     fn authenticated_identity(&self) -> Option<&[u8]> {
         None
     }
 
-    /// Process one decrypted batch of AVPs from the peer.
+    /// Processes one decrypted batch of AVPs from the peer.
     ///
-    /// `outer_attributes` is the raw attribute region of the
-    /// outer Access-Request currently being processed; inner
-    /// methods that surface it to credential / verifier traits
-    /// (via [`Outer`]) thread it straight through.
+    /// `outer_attributes` is the raw attribute region of the current
+    /// `Access-Request`.
     ///
     /// # Errors
     ///
@@ -219,11 +215,11 @@ pub enum TtlsInnerOutcome {
 pub trait TtlsInnerFactory: Send + Sync + 'static {
     /// Concrete inner state machine type produced.
     type Inner: TtlsInner;
-    /// Build a fresh inner state machine.
+    /// Creates a fresh inner state machine.
     ///
     /// # Errors
     ///
-    /// Returns whatever error the inner construction surfaces.
+    /// Returns any error surfaced during construction.
     fn create(&self) -> Result<Self::Inner, Error>;
 }
 
@@ -234,12 +230,8 @@ pub trait TtlsInnerFactory: Send + Sync + 'static {
 /// want to make policy decisions based on NAS metadata or
 /// vendor attributes.
 pub trait PapCredentials: Send + Sync + 'static {
-    /// Returns `true` iff `password` is the correct cleartext
-    /// password for `username`.
-    ///
-    /// The returned future is `Send` so the inner method can
-    /// `.await` it across runtime boundaries (e.g. while talking
-    /// to a database or LDAP backend).
+    /// Returns `true` if `password` is the valid cleartext password for
+    /// `username`.
     fn verify<'a>(
         &'a self,
         outer: &'a Outer<'a>,
@@ -256,10 +248,7 @@ pub struct StaticPapCredentials {
 }
 
 impl StaticPapCredentials {
-    /// Build a store that accepts exactly `(username, password)`.
-    /// PAP carries the password in cleartext over the TLS
-    /// tunnel, so no hashed variant is offered (mirrors
-    /// [`eap_md5::StaticCredentials::cleartext`](crate::eap_md5::StaticCredentials::cleartext)).
+    /// Creates a store accepting only `(username, password)`.
     #[must_use]
     pub fn cleartext(username: impl Into<Vec<u8>>, password: impl Into<Vec<u8>>) -> Self {
         Self {
@@ -286,19 +275,19 @@ impl PapCredentials for StaticPapCredentials {
     }
 }
 
-/// EAP-TTLS inner method: PAP (RFC 5281 §11.2.1).
+/// EAP-TTLS inner method: PAP (RFC 5281 section 11.2.1).
 ///
 /// Expects the peer's first AVP batch to contain exactly a
 /// `User-Name` AVP and a `User-Password` AVP. The password is
 /// NUL-padded to a 16-byte boundary by the supplicant (RFC 5281
-/// §11.2.1); we strip the trailing NULs before verification.
+/// section 11.2.1); we strip the trailing NULs before verification.
 pub struct PapInner<C: PapCredentials> {
     creds: Arc<C>,
     authenticated_username: Option<Vec<u8>>,
 }
 
 impl<C: PapCredentials> PapInner<C> {
-    /// Wrap a credential store.
+    /// Creates a PAP inner method backed by `creds`.
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self {
@@ -364,7 +353,7 @@ pub struct PapInnerFactory<C: PapCredentials> {
 }
 
 impl<C: PapCredentials> PapInnerFactory<C> {
-    /// Build a factory bound to `creds`.
+    /// Creates a factory backed by `creds`.
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self { creds }
@@ -400,14 +389,13 @@ pub struct EapTtls<I: TtlsInner> {
 }
 
 impl<I: TtlsInner> EapTtls<I> {
-    /// Build a fresh state machine bound to `ctx` (server-only TLS,
-    /// constructed via
+    /// Creates a fresh state machine bound to `ctx` (built via
     /// [`TlsContext::server_without_client_auth`]) and `inner`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Tls`] if the per-session SSL handle cannot
-    /// be allocated.
+    /// Returns [`Error::Tls`] if the per-session SSL handle cannot be
+    /// allocated.
     pub fn new(ctx: &TlsContext, inner: I) -> Result<Self, Error> {
         Ok(Self {
             tunnel: TlsTunnel::new(ctx, DEFAULT_FRAME_MTU)?,
@@ -417,7 +405,7 @@ impl<I: TtlsInner> EapTtls<I> {
         })
     }
 
-    /// Override the default outbound fragmentation budget.
+    /// Overrides the default outbound fragmentation budget.
     ///
     /// # Panics
     ///
@@ -428,7 +416,7 @@ impl<I: TtlsInner> EapTtls<I> {
         self
     }
 
-    /// Borrow the underlying TLS connection.
+    /// Returns a reference to the underlying [`TlsConnection`].
     #[must_use]
     pub fn tls(&self) -> &TlsConnection {
         self.tunnel.tls()
@@ -450,9 +438,9 @@ impl<I: TtlsInner> EapMethod for EapTtls<I> {
 
     fn start<'a>(&'a mut self, _outer_attributes: &'a [u8]) -> crate::method::MethodFuture<'a> {
         Box::pin(async move {
-            // RFC 5281 §7.1: server-issued Start frame is a single
+            // RFC 5281 section 7.1: server-issued Start frame is a single
             // Flags byte with S set (and the low 3 bits as version,
-            // which we leave at 0 for TTLSv0 — the only deployed
+            // which we leave at 0 for TTLSv0 - the only deployed
             // version).
             Ok(MethodOutcome::Continue(tls_tunnel::start_frame()))
         })
@@ -497,7 +485,7 @@ impl<I: TtlsInner> EapMethod for EapTtls<I> {
                 && !self.inner_rx_buf.is_empty()
             {
                 // Hand the buffer to the inner method and leave a
-                // fresh empty Vec in place for the next batch —
+                // fresh empty Vec in place for the next batch -
                 // cheaper than `drain(..).collect()` since we reuse
                 // the existing allocation only when the next call
                 // re-grows it.
@@ -539,7 +527,7 @@ impl<I: TtlsInner> EapMethod for EapTtls<I> {
             }
 
             // 7. Otherwise the peer is mid-fragmentation or just
-            //    ACKed an interim message — emit our own ACK.
+            //    ACKed an interim message - emit our own ACK.
             Ok(MethodOutcome::Continue(tls_tunnel::ack_frame()))
         })
     }
@@ -555,7 +543,7 @@ pub struct EapTtlsFactory<F: TtlsInnerFactory> {
 }
 
 impl<F: TtlsInnerFactory> EapTtlsFactory<F> {
-    /// Build a factory bound to `ctx` + `inner`. Uses
+    /// Creates a factory bound to `ctx` and `inner` using
     /// [`DEFAULT_FRAME_MTU`].
     #[must_use]
     pub fn new(ctx: Arc<TlsContext>, inner: Arc<F>) -> Self {
@@ -566,8 +554,8 @@ impl<F: TtlsInnerFactory> EapTtlsFactory<F> {
         }
     }
 
-    /// Override the outbound fragmentation budget for every
-    /// session created by this factory.
+    /// Overrides the outbound fragmentation budget for every session created
+    /// by this factory.
     ///
     /// # Panics
     ///

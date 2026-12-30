@@ -3,15 +3,15 @@
 //! # Pipeline
 //!
 //! ```text
-//!   accept(TCP) ─▶ admit_radsec(src):bool ─▶ spawn ─▶ TLS handshake
-//!                       │ false: drop                    │ fail: drop
-//!                       ▼                                ▼
+//!   accept(TCP) -> admit_radsec(src):bool -> spawn -> TLS handshake
+//!                       | false: drop                    | fail: drop
+//!                       v                                v
 //!                  no spawn, no TLS                  no further work
-//!                                                        │
-//!                                                        ▼
+//!                                                        |
+//!                                                        v
 //!                                          lookup_radsec_by_cert(src, peer)
-//!                                                │ None: shutdown + drop
-//!                                                ▼
+//!                                                | None: shutdown + drop
+//!                                                v
 //!                                            frame loop
 //! ```
 //!
@@ -25,7 +25,7 @@
 //! 2. Maps the peer's leaf certificate to a registered [`Client`]
 //!    via [`ClientStore::lookup_radsec_by_cert`]. The store may
 //!    consult either the cert (Subject / SAN / SPKI) or the source
-//!    address, or both — `radsecproxy`'s `verifyconfcert` policy.
+//!    address, or both - `radsecproxy`'s `verifyconfcert` policy.
 //! 3. Loops reading whole RADIUS frames out of the TLS stream and
 //!    dispatching them through the same authenticator-validation +
 //!    dedup + handler pipeline as UDP. The reply is sealed and
@@ -33,7 +33,7 @@
 //!
 //! [`ClientStore::admit_radsec`] is awaited inline on the accept
 //! loop so that a denied peer costs no more than the `accept()`
-//! plus the store lookup — no spawn, no `TcpStream` handed off,
+//! plus the store lookup - no spawn, no `TcpStream` handed off,
 //! no per-task buffer. Implementations are expected to keep the
 //! check cheap (CIDR match, in-memory rate limiter). `CachedStore`
 //! caches UDP lookups only. Put database-backed authorization in
@@ -46,9 +46,9 @@
 //!
 //! # Framing
 //!
-//! RFC 6614 §2.6.4: "The RADIUS over TLS connection MUST carry
+//! RFC 6614 section 2.6.4: "The RADIUS over TLS connection MUST carry
 //! RADIUS messages serialized as defined in [RFC 2865]". There is
-//! no extra framing — the standard 20-byte header's `length` field
+//! no extra framing - the standard 20-byte header's `length` field
 //! carries the total wire length, so the reader peeks the first
 //! 4 bytes, decodes the length, and consumes exactly that many.
 //!
@@ -92,7 +92,7 @@ use super::store::ClientStore;
 pub(crate) const DEFAULT_MAX_IN_FLIGHT_RADSEC: usize = 8;
 
 /// How often the connection driver requests a TLS 1.3 traffic-key
-/// update on a long-running session (RFC 8446 §4.6.3). Matches
+/// update on a long-running session (RFC 8446 section 4.6.3). Matches
 /// `radsecproxy`'s `RSP_TLS_REKEY_INTERVAL`. No-op below TLS 1.3.
 const TLS_KEY_UPDATE_INTERVAL: Duration = Duration::from_secs(3600);
 
@@ -102,7 +102,7 @@ const TLS_KEY_UPDATE_INTERVAL: Duration = Duration::from_secs(3600);
 /// repeating every [`KEEPALIVE_INTERVAL`] up to [`KEEPALIVE_RETRIES`]
 /// times before declaring the connection dead. Without this the
 /// server happily holds a half-open TCP socket forever when a NAS
-/// or NAT box drops the path silently — `read_exact_or_eof`'s
+/// or NAT box drops the path silently - `read_exact_or_eof`'s
 /// idle timer only fires while *new* data is expected.
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
@@ -116,7 +116,7 @@ const KEEPALIVE_RETRIES: u32 = 3;
 fn apply_keepalive(stream: &TcpStream) {
     use socket2::{SockRef, TcpKeepalive};
     // `with_retries` is gated to platforms that expose `TCP_KEEPCNT`
-    // (Linux, the BSDs, macOS, …); skip it on the rare platform
+    // (Linux, the BSDs, macOS, ...); skip it on the rare platform
     // that doesn't and let the kernel use its default probe count.
     #[cfg(any(
         target_os = "linux",
@@ -352,7 +352,7 @@ where
                 // Disable Nagle to avoid delaying small RADIUS replies.
                 let _ = stream.set_nodelay(true);
                 // Enable TCP keepalive so half-open connections
-                // (NAT timeout, NAS power-cycle, …) get reaped
+                // (NAT timeout, NAS power-cycle, ...) get reaped
                 // by the kernel instead of squatting forever.
                 apply_keepalive(&stream);
                 let store = Arc::clone(&store);
@@ -383,7 +383,7 @@ where
     result
 }
 
-/// Per-connection driver: handshake → frame loop. Admission has
+/// Per-connection driver: handshake -> frame loop. Admission has
 /// already been gated by [`serve_radsec`] before this task is
 /// spawned.
 #[allow(clippy::too_many_arguments, clippy::used_underscore_binding)]
@@ -497,7 +497,7 @@ where
     // Step 5: best-effort graceful close. Send `close_notify` and
     // flush any produced ciphertext so the peer logs a clean
     // shutdown rather than a truncation. We deliberately don't
-    // wait for the peer's reciprocal close_notify — the upper
+    // wait for the peer's reciprocal close_notify - the upper
     // layer is already done and a misbehaving peer must not be
     // allowed to delay teardown.
     let _ = conn.shutdown_clean().await;
@@ -536,7 +536,7 @@ async fn run_frame_loop<H: Handler>(
     let mut draining = false;
     while !draining || !requests.is_empty() {
         // Long-running TLS 1.3 sessions get a periodic traffic-key
-        // update (RFC 8446 §4.6.3). No-op below TLS 1.3 and when
+        // update (RFC 8446 section 4.6.3). No-op below TLS 1.3 and when
         // an update is already in flight, so the check is cheap
         // even for short-lived connections.
         if last_key_update.elapsed() >= TLS_KEY_UPDATE_INTERVAL {
@@ -620,7 +620,7 @@ fn validate_frame<'a>(
     client: &Client,
     role: ListenerRole,
 ) -> io::Result<(Header, &'a [u8])> {
-    // Steps 1–3: transport-agnostic header + authenticator
+    // Steps 1-3: transport-agnostic header + authenticator
     // validation. Inside an authenticated TLS session, any
     // validation failure is a teardown condition rather than a
     // drop-and-continue: matches `radsecproxy`'s `tlsserverrd`
@@ -930,7 +930,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration as StdDuration;
 
-    /// Trivial handler: any Access-Request → Access-Accept.
+    /// Trivial handler: any Access-Request -> Access-Accept.
     struct AcceptAll;
     impl Handler for AcceptAll {
         fn handle(
@@ -1242,7 +1242,7 @@ mod tests {
             _src: SocketAddr,
             peer: &crate::tls::PeerCertificate,
         ) -> impl std::future::Future<Output = Option<Arc<Client>>> + Send {
-            // RFC 6125 §6.4.4: prefer SAN, fall back to CN only
+            // RFC 6125 section 6.4.4: prefer SAN, fall back to CN only
             // when no SAN of the matching type exists. Our test
             // PKI's client leaves carry both CN=nas-1 and
             // SAN dNSName=nas-1, so SAN always wins; we still pass
@@ -1313,7 +1313,7 @@ mod tests {
         // trusts), but the store only knows the subject "nas-known".
         // A peer with subject "nas-1" presents a chain libssl will
         // happily validate, but `lookup_radsec_by_cert` returns
-        // None — the connection must be torn down before any
+        // None - the connection must be torn down before any
         // RADIUS frame is processed.
         let pki = build_pki();
         let unrelated = Arc::new(Client::new(b"shared-secret".as_slice()));

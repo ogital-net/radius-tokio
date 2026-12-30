@@ -12,11 +12,11 @@
 //! `radius-tokio` deliberately ships only one built-in store
 //! ([`StaticClients`](radius_tokio::server::StaticClients)) plus the
 //! generic [`CachedStore`](radius_tokio::server::CachedStore)
-//! wrapper. Mutable in-memory tables come in too many flavours
+//! wrapper. Mutable in-memory tables come in too many flavors
 //! (exact-IP keying vs. CIDR, atomic multi-row swaps, change
-//! notification, eviction policy, …) for the library to pick a
+//! notification, eviction policy, ...) for the library to pick a
 //! one-size-fits-all answer. The `ClientStore` trait is small enough
-//! that consumers can roll their own in a few dozen lines — this
+//! that consumers can roll their own in a few dozen lines - this
 //! file is a sketch you can copy-paste.
 //!
 //! ## Pattern
@@ -49,7 +49,7 @@ use radius_tokio::server::{Client, ClientStore};
 
 /// Runtime-mutable `ClientStore` keyed by exact source IP.
 ///
-/// CIDR matching is intentionally omitted — keep the example small.
+/// CIDR matching is intentionally omitted - keep the example small.
 /// Add a `Vec<(IpCidr, Arc<Client>)>` alongside the map if you need
 /// it, or wrap [`StaticClients`] for the prefix lookups and use this
 /// type for per-host overrides.

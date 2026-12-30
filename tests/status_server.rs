@@ -5,10 +5,10 @@
 //!
 //! * an auth-role listener answers a valid Status-Server probe with
 //!   Access-Accept + valid Response Authenticator + valid
-//!   Message-Authenticator (RFC 5997 §6);
+//!   Message-Authenticator (RFC 5997 section 6);
 //! * an acct-role listener answers with Accounting-Response;
 //! * a probe missing Message-Authenticator is silently dropped
-//!   (RFC 5997 §6);
+//!   (RFC 5997 section 6);
 //! * a probe with a bad Message-Authenticator is silently dropped;
 //! * `StatusServerPolicy::Disabled` silences every probe;
 //! * `Client::disable_status_server` silences a single peer;
@@ -58,7 +58,7 @@ fn build_status_server(identifier: u8, secret: &[u8]) -> ([u8; 16], Vec<u8>) {
 }
 
 /// Same shape, but **without** a Message-Authenticator attribute.
-/// RFC 5997 §6 says this MUST be silently dropped.
+/// RFC 5997 section 6 says this MUST be silently dropped.
 fn build_status_server_no_ma(identifier: u8) -> Vec<u8> {
     let req_auth = authenticator::random_request_authenticator();
     let mut pkt = vec![Code::STATUS_SERVER.0, identifier, 0, 0];
@@ -71,7 +71,7 @@ fn build_status_server_no_ma(identifier: u8) -> Vec<u8> {
 /// Build a Status-Server with a deliberately corrupted M-A tag.
 fn build_status_server_bad_ma(identifier: u8, secret: &[u8]) -> Vec<u8> {
     let (_auth, mut bytes) = build_status_server(identifier, secret);
-    // Flip the last byte — guaranteed to land in the M-A value
+    // Flip the last byte - guaranteed to land in the M-A value
     // since we appended it as the only attribute.
     *bytes.last_mut().unwrap() ^= 0xFF;
     bytes

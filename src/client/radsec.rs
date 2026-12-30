@@ -54,13 +54,16 @@ impl std::fmt::Debug for RadsecClient {
 }
 
 impl RadsecClient {
-    /// Connect and verify the configured server identity before returning.
+    /// Connects to `peer` and verifies the server certificate against
+    /// `expected_name` before returning.
     ///
-    /// `context` must come from `TlsContext::client`. `expected_name` is the
-    /// server's DNS name or IP SAN, independently of its resolved endpoint.
-    /// TCP establishment and TLS negotiation share `connect_timeout`.
+    /// `context` must come from [`TlsContext::client`]. `expected_name` is
+    /// the server's DNS name or IP SAN, independently of its resolved
+    /// endpoint. TCP establishment and TLS negotiation share
+    /// `config.connect_timeout`.
     ///
     /// # Errors
+    ///
     /// Returns connection, timeout, certificate, or TLS configuration errors.
     pub async fn connect(
         peer: SocketAddr,
@@ -105,25 +108,28 @@ impl RadsecClient {
         })
     }
 
-    /// Remote TCP endpoint.
+    /// Returns the remote TCP endpoint.
     #[must_use]
     pub fn peer_addr(&self) -> SocketAddr {
         self.peer
     }
 
-    /// Authenticated server certificate for additional application policy.
+    /// Returns the authenticated server certificate for additional policy
+    /// checks.
     #[must_use]
     pub fn peer_certificate(&self) -> &PeerCertificate {
         &self.certificate
     }
 
-    /// Send a request and await its verified response without retransmission.
+    /// Sends a request and awaits its verified response without
+    /// retransmission.
     ///
     /// Cancellation releases the caller's slot; queued writes retain their
     /// identifier until discarded or sent. Already-started writes may finish.
     /// The deadline includes queueing and sending, not just response waiting.
     ///
     /// # Errors
+    ///
     /// Returns encoding, concurrency, timeout, or closed-connection errors.
     pub async fn send(&self, request: Request) -> Result<Response, ClientError> {
         let deadline = Instant::now() + self.config.initial_timeout;
@@ -151,13 +157,16 @@ impl RadsecClient {
         .map_err(|_| ClientError::Timeout)?
     }
 
-    /// Close this shared connection and send best-effort TLS close-notify.
+    /// Closes this shared connection and sends a best-effort TLS
+    /// `close_notify`.
     ///
-    /// Pending and future requests fail with `ClientError::Closed`.
+    /// Pending and future requests fail with [`ClientError::Closed`].
     /// Dropping without calling this method aborts the driver immediately.
     ///
     /// # Errors
-    /// Returns a timeout if the connection task cannot finish in time.
+    ///
+    /// Returns [`ClientError::Timeout`] if the connection task does not
+    /// finish within `config.connect_timeout`.
     pub async fn close(&self) -> Result<(), ClientError> {
         self.registry.close();
         if self.driver.is_finished() {

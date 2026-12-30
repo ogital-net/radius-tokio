@@ -27,12 +27,12 @@ const MAX_INCLUDE_DEPTH: usize = 16;
 /// path written in the directive. Implementations resolve `target`
 /// relative to `current` as appropriate.
 pub trait Loader {
-    /// Read a dictionary file. Returns the resolved path (used for
-    /// error messages and to anchor further `$INCLUDE`s) and the file
-    /// contents.
+    /// Reads a dictionary file and returns its resolved path (used for error
+    /// messages and further `$INCLUDE` resolution) and contents.
     ///
     /// # Errors
-    /// Implementations may return any I/O error.
+    ///
+    /// Returns any I/O error encountered while reading the file.
     fn load(&self, current: Option<&Path>, target: &Path) -> std::io::Result<(PathBuf, String)>;
 }
 
@@ -58,7 +58,7 @@ impl Loader for FsLoader {
 /// `$INCLUDE` resolution joins on `/`.
 #[derive(Debug, Default, Clone)]
 pub struct MapLoader {
-    /// Logical-path → file-contents map.
+    /// Logical-path -> file-contents map.
     pub files: HashMap<PathBuf, String>,
 }
 
@@ -84,15 +84,16 @@ pub struct Parser<L: Loader> {
 }
 
 impl<L: Loader> Parser<L> {
-    /// Construct a parser over the given loader.
+    /// Creates a parser backed by `loader`.
     pub fn new(loader: L) -> Self {
         Self { loader }
     }
 
-    /// Parse the dictionary rooted at `entry`, following every
-    /// `$INCLUDE` directive.
+    /// Parses the dictionary rooted at `entry`, following every `$INCLUDE`
+    /// directive.
     ///
     /// # Errors
+    ///
     /// Returns the first parse or I/O error encountered.
     pub fn parse(&self, entry: impl AsRef<Path>) -> Result<Dictionary, Error> {
         let mut state = State::default();
@@ -542,7 +543,7 @@ mod tests {
             "ATTRIBUTE Inner 2 integer\n".to_owned(),
         );
         let d = Parser::new(MapLoader { files }).parse("root/dict").unwrap();
-        // Includes are processed in source order — child first.
+        // Includes are processed in source order - child first.
         assert_eq!(d.attributes[0].name, "Inner");
         assert_eq!(d.attributes[1].name, "Top");
     }
@@ -628,7 +629,7 @@ mod tests {
         let role = by_name.get("Aruba-User-Role").expect("Aruba-User-Role");
         assert_eq!(role.vendor, Some(14823));
 
-        // Juniper (PEN 2636) — also exercises uint32 type
+        // Juniper (PEN 2636) - also exercises uint32 type
         let juniper = by_vendor_name.get("Juniper").expect("Juniper vendor");
         assert_eq!(juniper.id, 2636);
         let acct_reason = by_name
@@ -640,7 +641,7 @@ mod tests {
         let mikrotik = by_vendor_name.get("Mikrotik").expect("Mikrotik vendor");
         assert_eq!(mikrotik.id, 14988);
 
-        // Ruckus (PEN 25053) — exercises TLV sub-attributes with dotted OIDs
+        // Ruckus (PEN 25053) - exercises TLV sub-attributes with dotted OIDs
         let ruckus = by_vendor_name.get("Ruckus").expect("Ruckus vendor");
         assert_eq!(ruckus.id, 25053);
         let tc_name = by_name
@@ -669,7 +670,7 @@ mod tests {
         let wispr = by_vendor_name.get("WISPr").expect("WISPr vendor");
         assert_eq!(wispr.id, 14122);
 
-        // Microsoft (PEN 311) — exercises octets[N] and encrypt=2
+        // Microsoft (PEN 311) - exercises octets[N] and encrypt=2
         let microsoft = by_vendor_name.get("Microsoft").expect("Microsoft vendor");
         assert_eq!(microsoft.id, 311);
         let chap_resp = by_name.get("MS-CHAP-Response").expect("MS-CHAP-Response");
@@ -682,7 +683,7 @@ mod tests {
             .expect("MS-Primary-DNS-Server");
         assert_eq!(dns.typ, Type::Ipaddr);
 
-        // Ascend (PEN 529) — exercises encrypt=3
+        // Ascend (PEN 529) - exercises encrypt=3
         let ascend = by_vendor_name.get("Ascend").expect("Ascend vendor");
         assert_eq!(ascend.id, 529);
         let send_secret = by_name

@@ -209,11 +209,11 @@ fn handshake_fails_for_untrusted_client_chain() {
 #[test]
 fn cert_key_mismatch_is_detected() {
     let pki = build_pki();
-    // Pair the server cert with the *client*'s key — must mismatch.
+    // Pair the server cert with the *client*'s key - must mismatch.
     let result = TlsContext::server(&pki.server_chain_pem, &pki.client_key_pem, &pki.ca_pem);
     // Detected either by `SSL_CTX_use_PrivateKey` directly (Ssl)
     // or by the explicit follow-up check (KeyMismatch). Either is
-    // correct behaviour.
+    // correct behavior.
     assert!(matches!(
         result,
         Err(TlsError::KeyMismatch | TlsError::Ssl(_))
@@ -303,7 +303,7 @@ fn peer_certificate_per_field_san_accessors() {
 }
 
 // -----------------------------------------------------------------
-// dns_name_matches — RFC 6125 §6.4.3 unit tests. These don't need
+// dns_name_matches - RFC 6125 section 6.4.3 unit tests. These don't need
 // a live handshake; they exercise the helper directly.
 // -----------------------------------------------------------------
 
@@ -360,7 +360,7 @@ fn dns_match_wildcard_left_label_only() {
 
 #[test]
 fn dns_match_wildcard_requires_three_labels() {
-    // RFC 6125 §6.4.3: wildcard certs covering top-level zones
+    // RFC 6125 section 6.4.3: wildcard certs covering top-level zones
     // (*.com, *.local) are rejected.
     assert!(!super::dns_name_matches("*.com", "example.com"));
     assert!(!super::dns_name_matches("*.local", "host.local"));
@@ -376,7 +376,7 @@ fn dns_match_rejects_malformed() {
         "host..example.com",
         "host..example.com"
     ));
-    // Embedded NUL — one historical X.509 SAN smuggling vector.
+    // Embedded NUL - one historical X.509 SAN smuggling vector.
     assert!(!super::dns_name_matches(
         "good.example.com\0evil.example.com",
         "good.example.com",
@@ -384,7 +384,7 @@ fn dns_match_rejects_malformed() {
 }
 
 // -----------------------------------------------------------------
-// matches_hostname — end-to-end check using a peer cert from a
+// matches_hostname - end-to-end check using a peer cert from a
 // real handshake.
 // -----------------------------------------------------------------
 
@@ -428,7 +428,7 @@ fn matches_hostname_san_dns_hit() {
     assert!(!peer.matches_hostname("10.0.0.6", false));
 
     // CN-only "nas-1" must NOT match when SAN dNSName is present
-    // (RFC 6125 §6.4.4), even with the legacy CN flag enabled.
+    // (RFC 6125 section 6.4.4), even with the legacy CN flag enabled.
     assert!(!peer.matches_hostname("nas-1", true));
     assert!(!peer.matches_hostname("nas-1", false));
 }
@@ -442,7 +442,7 @@ fn matches_hostname_cn_fallback_only_without_san_dns() {
     let server = ca
         .issue_server("radsec.test", &[SubjectAltName::Dns("radsec.test".into())])
         .unwrap();
-    // Client cert with CN=nas-1 and only an IP SAN — no DNS SAN,
+    // Client cert with CN=nas-1 and only an IP SAN - no DNS SAN,
     // so the CN-fallback path applies for DNS hostname matching.
     // (Empty-SAN issuance is rejected by `pki` on purpose.)
     let client = ca
@@ -495,7 +495,7 @@ fn server_without_client_auth_accepts_cert_less_client() {
 
 #[test]
 fn export_keying_material_matches_between_peers_and_differs_per_label() {
-    // RFC 5705 / RFC 8446 §7.5: both ends of a TLS session derive
+    // RFC 5705 / RFC 8446 section 7.5: both ends of a TLS session derive
     // identical exporter output for the same (label, context, len).
     // Different labels must yield independent material.
     let pki = build_pki();
@@ -786,7 +786,7 @@ fn process_handles_truncated_record_header_as_want_read() {
 #[test]
 fn process_handles_zero_length_record_as_want_read() {
     // A TLS 1.2 record header claiming length 0 is well-formed
-    // but carries no payload — must not crash and must not be
+    // but carries no payload - must not crash and must not be
     // mistaken for a real handshake message.
     let pki = build_pki();
     let ctx =
@@ -803,7 +803,7 @@ fn process_handles_zero_length_record_as_want_read() {
 
 #[test]
 fn feed_input_accepts_large_buffer_without_panicking() {
-    // 256 KiB of arbitrary bytes — well above the 16 KiB TLS
+    // 256 KiB of arbitrary bytes - well above the 16 KiB TLS
     // record cap. The wrapper must accept it (BIOs grow on demand)
     // and process() must terminate the handshake cleanly rather
     // than panic on the oversized garbage.
@@ -817,7 +817,7 @@ fn feed_input_accepts_large_buffer_without_panicking() {
     // The state machine must reject the bogus content cleanly:
     // either NeedsRead ("waiting for more") or a typed Handshake
     // error. Established or any other error variant is forbidden.
-    // We only need a single pump — libssl decides on the first
+    // We only need a single pump - libssl decides on the first
     // record header it parses.
     match conn.process() {
         Ok(HandshakeState::NeedsRead | HandshakeState::NeedsWrite) => {}

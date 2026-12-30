@@ -4,7 +4,7 @@
 //! `warn!` / `trace!` / `count!` / `gauge!` macros expand to
 //! `tracing` and `metrics` calls when their respective features
 //! are enabled and to `()` when they are not. Call sites never
-//! gate themselves on the features — they just emit, and the cfg
+//! gate themselves on the features - they just emit, and the cfg
 //! lives here.
 //!
 //! All events carry `target = "radius_tokio_eap"` so consumers
@@ -160,7 +160,7 @@ pub(crate) mod metrics {
     pub(crate) const NAK_REJECTS: &str = "radius_tokio_eap.nak_rejects";
 
     /// Counter: inbound EAP fragment chain exceeded the configured
-    /// reassembly bound. Always a drop — the supplicant either
+    /// reassembly bound. Always a drop - the supplicant either
     /// lied about the Total-Length or is attempting a resource
     /// exhaustion. Treated as a security event.
     pub(crate) const REASSEMBLY_OVERFLOWS: &str = "radius_tokio_eap.reassembly_overflows";
@@ -168,15 +168,15 @@ pub(crate) mod metrics {
     /// Counter: an EAP method returned `MethodOutcome::Error`.
     /// Tag `method` carries the method name. Distinct from
     /// `SESSIONS_COMPLETED{outcome="failure"}` (which counts
-    /// graceful EAP-Failure emission) — this counts internal
+    /// graceful EAP-Failure emission) - this counts internal
     /// errors before a Failure can be sent.
     pub(crate) const METHOD_ERRORS: &str = "radius_tokio_eap.method_errors";
 
-    /// Counter: a TLS-tunnelled method finished its outer
+    /// Counter: a TLS-tunneled method finished its outer
     /// handshake. Tag `method` is `tls`, `peap`, or `ttls`.
     pub(crate) const TLS_HANDSHAKES_COMPLETED: &str = "radius_tokio_eap.tls_handshakes_completed";
 
-    /// Counter: a TLS-tunnelled method exported keying material
+    /// Counter: a TLS-tunneled method exported keying material
     /// (RFC 5705) for the MSK / EMSK. Tag `method` is `tls`,
     /// `peap`, or `ttls`. One per successfully completed session.
     pub(crate) const MSK_DERIVATIONS: &str = "radius_tokio_eap.msk_derivations";

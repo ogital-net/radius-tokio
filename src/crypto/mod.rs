@@ -8,9 +8,9 @@
 //!
 //! Wrappers in this module deliberately `assert!` on FFI return codes
 //! that the underlying library documents as infallible for the inputs
-//! we supply (`MD5_Init`, `HMAC_Init_ex`, `RAND_bytes`, …). These
+//! we supply (`MD5_Init`, `HMAC_Init_ex`, `RAND_bytes`, ...). These
 //! assertions are not error handling: they catch a violation of the
-//! library's contract — a memory-corruption bug, a build linked
+//! library's contract - a memory-corruption bug, a build linked
 //! against the wrong ABI, an entropy source failure, or similar. In
 //! every such case continuing with a silently-degraded crypto
 //! operation would be strictly worse than crashing, because the
@@ -19,8 +19,8 @@
 //! primitive returning real output. Crashes are loud and recoverable;
 //! a forged authenticator that validates is neither.
 //!
-//! Surfaces that genuinely can fail on well-formed input — TLS
-//! handshakes, PEM parsing, X.509 chain validation — return typed
+//! Surfaces that genuinely can fail on well-formed input - TLS
+//! handshakes, PEM parsing, X.509 chain validation - return typed
 //! [`tls::TlsError`] values via `Result`. Only the "the universe is
 //! broken" cases panic.
 
@@ -48,8 +48,8 @@ pub mod pbkdf2;
 /// Otherwise delegates to `CRYPTO_memcmp` to avoid timing side-channels.
 ///
 /// Exposed publicly so that EAP method implementations in the
-/// companion `radius-tokio-eap` crate — and any out-of-tree handler
-/// that compares a peer-supplied secret against an expected value —
+/// companion `radius-tokio-eap` crate - and any out-of-tree handler
+/// that compares a peer-supplied secret against an expected value -
 /// can share the same primitive instead of hand-rolling their own
 /// XOR-accumulator loop.
 #[must_use]
@@ -69,7 +69,7 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     ret == 0
 }
 
-/// Securely zero `buf` so the compiler will not optimise the write away.
+/// Securely zeroes `buf` so the compiler will not optimize the write away.
 ///
 /// Used to scrub shared secrets and other key material when the owning
 /// container is dropped. Backed by `OPENSSL_cleanse`.
@@ -87,7 +87,7 @@ pub(crate) fn cleanse(buf: &mut [u8]) {
 /// `OPENSSL_cleanse` when dropped.
 ///
 /// Use this for any plaintext that should not linger in memory after
-/// the caller is done with it — decrypted RADIUS passwords being the
+/// the caller is done with it - decrypted RADIUS passwords being the
 /// motivating example. The wrapper deliberately does not implement
 /// `Clone`: copying the secret material would defeat the purpose.
 /// Borrow `&[u8]` via [`as_bytes`](Self::as_bytes) (or via the `Deref`
@@ -105,14 +105,14 @@ impl std::fmt::Debug for ZeroizingBytes {
 }
 
 impl ZeroizingBytes {
-    /// Take ownership of `buf`. The buffer's bytes are scrubbed when
+    /// Takes ownership of `buf`. The buffer's bytes are scrubbed when
     /// the returned value is dropped.
     #[must_use]
     pub fn new(buf: Vec<u8>) -> Self {
         Self(buf)
     }
 
-    /// Borrow the contained bytes.
+    /// Borrows the contained bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0

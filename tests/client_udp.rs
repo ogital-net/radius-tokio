@@ -175,7 +175,7 @@ async fn status_server_timeout_sends_fresh_probes_not_retransmits() {
             );
             seen.push((bytes[1], auth, bytes, source));
         }
-        // RFC 5997 §4.1: every probe must carry a fresh Identifier and
+        // RFC 5997 section 4.1: every probe must carry a fresh Identifier and
         // Request Authenticator rather than retransmitting identical bytes.
         assert_ne!(seen[0].0, seen[1].0);
         assert_ne!(seen[1].0, seen[2].0);

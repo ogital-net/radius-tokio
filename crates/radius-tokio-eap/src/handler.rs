@@ -1,4 +1,4 @@
-//! [`EapHandler`] — adapter wrapping any [`EapMethod`] (built by a
+//! [`EapHandler`] - adapter wrapping any [`EapMethod`] (built by a
 //! [`MethodFactory`]) into a [`radius_tokio::server::Handler`].
 //!
 //! The adapter owns the per-session lifecycle: it parses the
@@ -17,18 +17,18 @@
 //! # Identity exchange
 //!
 //! The adapter does **not** issue `EAP-Request/Identity` on its
-//! own — virtually every NAS pre-sends `EAP-Response/Identity` on
+//! own - virtually every NAS pre-sends `EAP-Response/Identity` on
 //! the first Access-Request. When the first request the adapter
 //! sees is a Response/Identity, it records the identity on the
 //! session and immediately drives the method's `start()`.
 //!
 //! # Method-type negotiation (`EAP-Nak`)
 //!
-//! Per RFC 3748 §5.3, if the peer doesn't want the offered method
+//! Per RFC 3748 section 5.3, if the peer doesn't want the offered method
 //! it responds with `EAP-Response/Nak` listing methods it does
 //! support. The current adapter treats any wrong-type response as
 //! a hard failure (`EAP-Failure` / `Access-Reject`) rather than
-//! trying to negotiate down — consumers that want graceful
+//! trying to negotiate down - consumers that want graceful
 //! fallback can layer a per-method dispatch in front of this.
 
 use std::sync::Arc;
@@ -49,7 +49,7 @@ use crate::session::{InMemorySessionStore, Session, SessionId, SessionStore};
 pub struct AcceptContext<'a> {
     /// Identity the EAP method authenticated. For PEAP / EAP-TTLS
     /// this is the **inner** identity (e.g. the `MSCHAPv2` or PAP
-    /// username) — not the outer `anonymous_identity` the
+    /// username) - not the outer `anonymous_identity` the
     /// supplicant sent in cleartext `User-Name`.
     /// `None` for methods that do not provide a verified username,
     /// including certificate-only EAP-TLS.
@@ -80,10 +80,10 @@ impl<'a> AttributesView<'a> for AcceptContext<'a> {
 }
 
 /// Hook called by [`EapHandler`] right before each `Access-Accept`
-/// is finalised — after `EAP-Success` and `MS-MPPE-{Send,Recv}-Key`
+/// is finalized - after `EAP-Success` and `MS-MPPE-{Send,Recv}-Key`
 /// have been stamped, before the reply leaves the handler.
 ///
-/// This is where authorisation attributes go:
+/// This is where authorization attributes go:
 ///
 /// * Dynamic VLAN assignment: `Tunnel-Type` (13 = VLAN),
 ///   `Tunnel-Medium-Type` (6 = IEEE-802),
@@ -110,17 +110,16 @@ impl<'a> AttributesView<'a> for AcceptContext<'a> {
 /// );
 /// ```
 pub trait AcceptDecorator: Send + Sync + 'static {
-    /// Stamp authorisation attributes on `reply` for the user
-    /// described by `ctx`.
+    /// Appends authorization attributes to `reply` for the user described by
+    /// `ctx`.
     ///
-    /// The returned future is `Send` so the EAP handler can
-    /// `.await` it across runtime boundaries (e.g. while talking
-    /// to a policy backend).
+    /// The returned future is `Send` so the EAP handler can `.await` it
+    /// across runtime boundaries (for example while querying a policy
+    /// backend).
     ///
     /// # Errors
     ///
-    /// Any [`CodecError`] (e.g. an attribute value too long for
-    /// its 253-byte slot) causes the handler to drop the request.
+    /// Any [`CodecError`] causes the handler to drop the request.
     fn decorate<'a>(
         &'a self,
         ctx: &'a AcceptContext<'a>,
@@ -164,8 +163,7 @@ where
     F: MethodFactory,
     F::Method: 'static,
 {
-    /// Build a handler backed by the bundled
-    /// [`InMemorySessionStore`].
+    /// Creates a handler backed by the bundled [`InMemorySessionStore`].
     #[must_use]
     pub fn new(factory: F) -> Self {
         Self {
@@ -181,7 +179,7 @@ where
     F: MethodFactory,
     S: SessionStore<Method = F::Method>,
 {
-    /// Build a handler against a custom session store.
+    /// Creates a handler backed by a custom [`SessionStore`].
     pub fn with_store(factory: F, store: S) -> Self {
         Self {
             factory,
@@ -190,12 +188,11 @@ where
         }
     }
 
-    /// Install an [`AcceptDecorator`] that stamps additional
-    /// RADIUS attributes (VLAN assignment, ACL profiles, session
-    /// timeouts, …) onto each emitted `Access-Accept`.
+    /// Installs an [`AcceptDecorator`] to append additional RADIUS
+    /// attributes onto each emitted `Access-Accept`.
     ///
-    /// Closures with the right signature satisfy the trait
-    /// directly — see [`AcceptDecorator`].
+    /// Closures with the matching signature implement [`AcceptDecorator`]
+    /// directly.
     #[must_use]
     pub fn with_accept_decorator<D: AcceptDecorator>(mut self, decorator: D) -> Self {
         self.accept_decorator = Some(Box::new(decorator));
@@ -244,7 +241,7 @@ where
     match outcome {
         MethodOutcome::Continue(payload) => {
             // Server-issued EAP id MUST differ from the peer's
-            // last (RFC 3748 §4.1). Allocate from the per-session
+            // last (RFC 3748 section 4.1). Allocate from the per-session
             // counter; if we collide with `peer_eap_id`, bump again.
             let mut eap_id = session.allocate_eap_id();
             if eap_id == peer_eap_id {
@@ -363,7 +360,7 @@ where
             };
             if let Some(expected_id) = session.expected_eap_id {
                 if peer_id != expected_id {
-                    // RFC 3748 §4.1: silently discard responses whose
+                    // RFC 3748 section 4.1: silently discard responses whose
                     // Identifier does not match the outstanding Request,
                     // keeping the live session intact for the real reply.
                     self.store.insert(id, session).await;
@@ -465,7 +462,7 @@ pub(crate) async fn render_dispatch(
             if reply.add_eap_success(eap_identifier).is_err() {
                 return HandlerResult::Drop;
             }
-            // RFC 5216 §2.3: MSK[0..32] = MS-MPPE-Recv-Key,
+            // RFC 5216 section 2.3: MSK[0..32] = MS-MPPE-Recv-Key,
             // MSK[32..64] = MS-MPPE-Send-Key.
             if msk.len() >= 64 {
                 let recv_key = &msk[0..32];

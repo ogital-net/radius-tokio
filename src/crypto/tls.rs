@@ -15,12 +15,12 @@
 //! BIOs:
 //!
 //! ```text
-//!   network bytes  ──feed_input──▶  rbio  ──▶  SSL_read   ──▶  plaintext
-//!   plaintext      ──SSL_write──▶  wbio  ──▶  take_output──▶  network bytes
+//!   network bytes  --feed_input-->  rbio  -->  SSL_read   -->  plaintext
+//!   plaintext      --SSL_write-->  wbio  -->  take_output-->  network bytes
 //! ```
 //!
 //! The async runtime owns the actual TCP socket and pumps bytes
-//! through these methods — same shape as `rustls::Connection`. This
+//! through these methods - same shape as `rustls::Connection`. This
 //! lets the same wrapper sit behind a Tokio task, a blocking
 //! threadpool worker, or a fuzz harness, without `BIO_set_nbio`
 //! gymnastics.
@@ -40,7 +40,7 @@
 //!
 //! * **IP-gated mode.** The listener narrows the per-connection
 //!   trust store to a single client's CA before the handshake. A
-//!   passing chain check *is* the authorization — nothing else to
+//!   passing chain check *is* the authorization - nothing else to
 //!   do.
 //! * **Cert-keyed mode.** The listener uses a wide trust store, the
 //!   handshake completes against any chain it accepts, and the
@@ -137,7 +137,7 @@ impl std::error::Error for TlsError {}
 ///
 /// libssl pushes errors onto a thread-local FIFO; a single failed
 /// operation may push several. We drain the queue completely so
-/// the next libssl call starts from a clean slate — leftover
+/// the next libssl call starts from a clean slate - leftover
 /// entries would otherwise surface as spurious context in an
 /// unrelated `pop_err` report. Joins the formatted entries with
 /// `"; "` separators; returns just the prefix when the queue is
@@ -310,7 +310,7 @@ impl X509Owned {
     /// parseable: CN/O values may contain `/` and `=`. For
     /// identity matching consult
     /// [`subject_alt_names`](Self::subject_alt_names) (RFC 6125
-    /// §6.4.4 / RFC 6614 §2.3) or
+    /// section 6.4.4 / RFC 6614 section 2.3) or
     /// [`spki_sha256`](Self::spki_sha256) instead.
     ///
     /// The returned string is always the **complete** Subject DN.
@@ -377,11 +377,11 @@ impl X509Owned {
         Ok(hash)
     }
 
-    /// Decode the certificate's `subjectAltName` extension into a
+    /// Decodes the certificate's `subjectAltName` extension into a
     /// list of [`SubjectAltName`] entries. Returns an empty vector
-    /// if the extension is absent. Recognises every GeneralName
-    /// choice that RFC 5280 §4.2.1.6 defines and `radsecproxy`'s
-    /// `MatchCertificateAttribute` policy supports — `dNSName`,
+    /// if the extension is absent. Recognizes every GeneralName
+    /// choice that RFC 5280 section 4.2.1.6 defines and `radsecproxy`'s
+    /// `MatchCertificateAttribute` policy supports - `dNSName`,
     /// `iPAddress`, `uniformResourceIdentifier`, `registeredID`,
     /// `otherName`. Other choices are silently skipped.
     pub(super) fn subject_alt_names(&self) -> Result<Vec<SubjectAltName>, TlsError> {
@@ -439,7 +439,7 @@ impl X509Owned {
     /// Walk the Subject DN, invoking `f` for each value of the
     /// `commonName` (NID 13) RDN. Returning `false` short-
     /// circuits. Useful for `radsecproxy`-style `CN:/regex/`
-    /// matching even though RFC 6125 §6.4.4 deprecates CN-based
+    /// matching even though RFC 6125 section 6.4.4 deprecates CN-based
     /// identity for new deployments.
     pub(super) fn walk_common_names<F>(&self, mut f: F)
     where
@@ -487,24 +487,24 @@ fn decode_general_name(gn: *const GENERAL_NAME) -> Option<SubjectAltName> {
     // touching the matching union arm.
     let ty = unsafe { (*gn).type_ };
     if ty == GEN_DNS {
-        // SAFETY: type_ == GEN_DNS ⇒ d.dNSName is active.
+        // SAFETY: type_ == GEN_DNS => d.dNSName is active.
         let s = unsafe { (*gn).d.dNSName };
         read_asn1_string_utf8(s).map(SubjectAltName::Dns)
     } else if ty == GEN_IPADD {
-        // SAFETY: type_ == GEN_IPADD ⇒ d.iPAddress is active.
+        // SAFETY: type_ == GEN_IPADD => d.iPAddress is active.
         let s = unsafe { (*gn).d.iPAddress };
         read_asn1_ip(s).map(SubjectAltName::Ip)
     } else if ty == GEN_URI {
-        // SAFETY: type_ == GEN_URI ⇒ d.uniformResourceIdentifier
+        // SAFETY: type_ == GEN_URI => d.uniformResourceIdentifier
         // is active and points at an ASN1_IA5STRING.
         let s = unsafe { (*gn).d.uniformResourceIdentifier };
         read_asn1_string_utf8(s).map(SubjectAltName::Uri)
     } else if ty == GEN_RID {
-        // SAFETY: type_ == GEN_RID ⇒ d.registeredID is active.
+        // SAFETY: type_ == GEN_RID => d.registeredID is active.
         let oid = unsafe { (*gn).d.registeredID };
         oid_to_dotted(oid).map(SubjectAltName::RegisteredId)
     } else if ty == GEN_OTHERNAME {
-        // SAFETY: type_ == GEN_OTHERNAME ⇒ d.otherName is
+        // SAFETY: type_ == GEN_OTHERNAME => d.otherName is
         // active and points at an OTHERNAME { type_id, value }.
         let on = unsafe { (*gn).d.otherName };
         decode_other_name(on).map(SubjectAltName::OtherName)
@@ -619,7 +619,7 @@ fn read_asn1_string_utf8(s: *const aws_lc_sys::ASN1_STRING) -> Option<String> {
 }
 
 /// Read an `ASN1_OCTET_STRING` carrying a SAN `iPAddress` value.
-/// RFC 5280 §4.2.1.6 fixes the encoding at exactly 4 octets (IPv4)
+/// RFC 5280 section 4.2.1.6 fixes the encoding at exactly 4 octets (IPv4)
 /// or 16 octets (IPv6); other lengths are skipped.
 fn read_asn1_ip(s: *const aws_lc_sys::ASN1_STRING) -> Option<IpAddr> {
     if s.is_null() {
@@ -759,7 +759,7 @@ unsafe impl Sync for X509StoreOwned {}
 // ============================================================================
 
 /// Build a memory-backed BIO that *reads* from `data`. The returned
-/// BIO does not own `data` — caller must keep it alive while the BIO
+/// BIO does not own `data` - caller must keep it alive while the BIO
 /// is in use. We never re-export this BIO past the immediate parse
 /// call, so its lifetime is bounded by the stack frame.
 pub(super) fn new_mem_bio_readonly(data: &[u8]) -> Result<BioOwned, TlsError> {
@@ -785,17 +785,17 @@ pub(super) fn new_mem_bio_readonly(data: &[u8]) -> Result<BioOwned, TlsError> {
 /// (see [`crate::pki`]) and for matching peer certificates
 /// (see [`PeerCertificate::subject_alt_names`]).
 ///
-/// RFC 6614 §2.3 mandates that RadSec leaf certificates carry a
+/// RFC 6614 section 2.3 mandates that RadSec leaf certificates carry a
 /// SAN with a `dNSName` and / or `iPAddress` identifying the peer.
-/// Per RFC 6125 §6.4.4 the Common Name in the Subject DN is
-/// deprecated for identity matching — consumers should always key
+/// Per RFC 6125 section 6.4.4 the Common Name in the Subject DN is
+/// deprecated for identity matching - consumers should always key
 /// off SAN entries.
 ///
 /// The variants mirror the [GeneralName] choices that
 /// `radsecproxy`'s `MatchCertificateAttribute` policy supports
-/// (`SubjectAltName:DNS|IP|URI|rID|otherName:…`); the `radius-
+/// (`SubjectAltName:DNS|IP|URI|rID|otherName:...`); the `radius-
 /// tokio` library exposes raw values and leaves the matching
-/// strategy (regex, wildcard, exact, …) to consumer code.
+/// strategy (regex, wildcard, exact, ...) to consumer code.
 ///
 /// [GeneralName]: https://datatracker.ietf.org/doc/html/rfc5280#section-4.2.1.6
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -809,7 +809,7 @@ pub enum SubjectAltName {
     Ip(IpAddr),
     /// `uniformResourceIdentifier` SAN entry. The contained
     /// string is the literal IA5 value; no URI parsing or
-    /// normalisation is performed.
+    /// normalization is performed.
     Uri(String),
     /// `registeredID` SAN entry, formatted as a dotted-decimal
     /// OID (e.g. `"1.3.6.1.4.1.311.20.2.3"`).
@@ -862,7 +862,7 @@ impl PeerCertificate {
         }
     }
 
-    /// DER-encoded bytes of the certificate. Allocates.
+    /// Returns the DER-encoded bytes of the certificate.
     ///
     /// # Errors
     ///
@@ -871,24 +871,20 @@ impl PeerCertificate {
         self.cert.to_der()
     }
 
-    /// Subject DN rendered as the OpenSSL one-line text
-    /// representation (`/CN=foo/O=bar`).
+    /// Returns the Subject DN rendered in OpenSSL one-line format
+    /// (`/CN=foo/O=bar`).
     ///
-    /// **Diagnostic use only.** This format is the legacy OpenSSL
-    /// rendering, not RFC 4514 LDAP DN form, and it is not safely
-    /// parseable: CN/O values may contain `/` and `=`. For
-    /// identity matching consult
+    /// **Diagnostic use only.** This is not RFC 4514 LDAP DN form and is
+    /// not safely parseable. For identity matching consult
     /// [`subject_alt_names`](Self::subject_alt_names) (RFC 6125
-    /// §6.4.4 / RFC 6614 §2.3) or
+    /// section 6.4.4 / RFC 6614 section 2.3) or
     /// [`spki_sha256`](Self::spki_sha256) instead.
     #[must_use]
     pub fn subject_display(&self) -> String {
         self.cert.subject_display()
     }
 
-    /// SHA-256 hash of the SubjectPublicKeyInfo, the canonical
-    /// "SPKI pin" used by RadSec deployments to bind a peer to a
-    /// specific key (independent of the issuer / chain).
+    /// Computes the SHA-256 hash of the SubjectPublicKeyInfo (SPKI pin).
     ///
     /// # Errors
     ///
@@ -897,24 +893,12 @@ impl PeerCertificate {
         self.cert.spki_sha256()
     }
 
-    /// Decode the leaf's `subjectAltName` extension into a list of
-    /// [`SubjectAltName`] entries. This is the recommended way to
-    /// identify a RadSec peer in cert-keyed mode (RFC 6125 §6.4.4
-    /// deprecates Common Name matching).
+    /// Decodes the leaf certificate's `subjectAltName` extension into a list
+    /// of [`SubjectAltName`] entries.
     ///
-    /// Returns an empty vector when the certificate has no SAN
-    /// extension. Recognises every GeneralName choice
-    /// `radsecproxy`'s `MatchCertificateAttribute` policy
-    /// supports — `dNSName`, `iPAddress`,
-    /// `uniformResourceIdentifier`, `registeredID`, `otherName`.
-    /// Choices outside that set are silently skipped.
-    ///
-    /// Consumers that only care about a single SAN type can
-    /// avoid allocating the rejected entries by calling the
-    /// per-type accessor instead — [`dns_names`](Self::dns_names),
-    /// [`ip_addresses`](Self::ip_addresses), [`uris`](Self::uris),
-    /// [`registered_ids`](Self::registered_ids), or
-    /// [`other_names`](Self::other_names).
+    /// Returns an empty vector when the certificate has no SAN extension.
+    /// Recognizes `dNSName`, `iPAddress`, `uniformResourceIdentifier`,
+    /// `registeredID`, and `otherName`; other GeneralName choices are skipped.
     ///
     /// # Errors
     ///
@@ -923,22 +907,14 @@ impl PeerCertificate {
         self.cert.subject_alt_names()
     }
 
-    /// Common Name (CN) values from the leaf's Subject DN.
+    /// Returns the Common Name (CN) values from the leaf's Subject DN in
+    /// order.
     ///
-    /// A DN may contain zero or more `commonName` RDNs; this
-    /// returns them in the order they appear. RFC 6125 §6.4.4
-    /// deprecates CN-based identity for new deployments, but
-    /// `radsecproxy`'s `CN:/regex/` match-type still relies on
-    /// it and many enterprise PKIs continue to issue leaves whose
-    /// only stable identifier is the CN.
-    ///
-    /// Independent of [`subject_alt_names`](Self::subject_alt_names):
-    /// reads the Subject DN, not the SAN extension.
+    /// Reads the Subject DN rather than the SAN extension.
     ///
     /// # Errors
     ///
-    /// Currently infallible; returns [`Result`] for forward
-    /// compatibility.
+    /// Currently infallible; returns [`Result`] for forward compatibility.
     pub fn common_names(&self) -> Result<Vec<String>, TlsError> {
         let mut out = Vec::new();
         self.cert.walk_common_names(|cn| {
@@ -948,9 +924,7 @@ impl PeerCertificate {
         Ok(out)
     }
 
-    /// `dNSName` SAN entries only. Equivalent to
-    /// [`subject_alt_names`](Self::subject_alt_names) followed
-    /// by a filter, but skips allocation for non-DNS entries.
+    /// Returns the `dNSName` SAN entries without allocating non-DNS entries.
     ///
     /// # Errors
     ///
@@ -966,7 +940,7 @@ impl PeerCertificate {
         Ok(out)
     }
 
-    /// `iPAddress` SAN entries only.
+    /// Returns the `iPAddress` SAN entries.
     ///
     /// # Errors
     ///
@@ -982,7 +956,7 @@ impl PeerCertificate {
         Ok(out)
     }
 
-    /// `uniformResourceIdentifier` SAN entries only.
+    /// Returns the `uniformResourceIdentifier` SAN entries.
     ///
     /// # Errors
     ///
@@ -998,8 +972,7 @@ impl PeerCertificate {
         Ok(out)
     }
 
-    /// `registeredID` SAN entries (formatted as dotted-decimal
-    /// OIDs).
+    /// Returns the `registeredID` SAN entries formatted as dotted-decimal OIDs.
     ///
     /// # Errors
     ///
@@ -1015,7 +988,7 @@ impl PeerCertificate {
         Ok(out)
     }
 
-    /// `otherName` SAN entries.
+    /// Returns the `otherName` SAN entries.
     ///
     /// # Errors
     ///
@@ -1031,27 +1004,23 @@ impl PeerCertificate {
         Ok(out)
     }
 
-    /// Identity-match `expected` against the leaf certificate using
-    /// the RFC 6125 §6 / RFC 6614 §2.3 rules `radsecproxy`'s
-    /// `certnamecheck` enforces.
+    /// Matches `expected` against the leaf certificate using RFC 6125
+    /// section 6 and RFC 6614 section 2.3 rules.
     ///
-    /// `expected` is interpreted as either a literal IP address
-    /// (matched against `iPAddress` SAN entries) or a DNS hostname
-    /// (matched against `dNSName` SAN entries, including a single
-    /// leftmost `*` wildcard label).
+    /// `expected` is interpreted as either a literal IP address (matched
+    /// against `iPAddress` SAN entries) or a DNS hostname (matched against
+    /// `dNSName` SAN entries, including a single leftmost `*` wildcard label).
     ///
-    /// **CN gating.** Per RFC 6125 §6.4.4, when *any* SAN of the
-    /// matching type (DNS or IP) is present, the Common Name MUST
-    /// NOT be considered. CN is consulted only as a fallback for
-    /// DNS hostnames on certificates that carry no DNS SANs at
-    /// all, and only when `allow_common_name` is `true`. New
-    /// deployments should pass `false`; existing deployments that
-    /// need radsecproxy's `certcncheck` legacy behaviour pass
-    /// `true`.
+    /// **CN gating.** Per RFC 6125 section 6.4.4, when any SAN of the
+    /// matching type (DNS or IP) is present, the Common Name is never
+    /// considered. CN is consulted only as a fallback for DNS hostnames
+    /// on certificates that carry no DNS SANs at all, and only when
+    /// `allow_common_name` is `true`. New deployments should pass `false`;
+    /// deployments requiring `radsecproxy`'s `certcncheck` legacy behavior
+    /// pass `true`.
     ///
-    /// Comparisons are ASCII case-insensitive (DNS labels are
-    /// case-insensitive per RFC 1035 §2.3.3); IDNA / Unicode
-    /// normalisation is *not* performed. Wildcard rules:
+    /// Comparisons are ASCII case-insensitive (RFC 1035 section 2.3.3);
+    /// IDNA and Unicode normalization are not performed. Wildcard rules:
     ///
     /// * Wildcard appears only as the leftmost label and only as
     ///   the entire label (`*.example.com`, not `*foo.example.com`).
@@ -1059,7 +1028,7 @@ impl PeerCertificate {
     ///   `host.example.com` but not `host.sub.example.com`).
     /// * No wildcard is allowed in CN-fallback matching.
     ///
-    /// Returns `true` iff `expected` matches at least one acceptable
+    /// Returns `true` if `expected` matches at least one acceptable
     /// identifier on the certificate.
     #[must_use]
     pub fn matches_hostname(&self, expected: &str, allow_common_name: bool) -> bool {
@@ -1083,7 +1052,7 @@ impl PeerCertificate {
 
         // DNS form: match SAN dNSName entries (case-insensitive,
         // wildcard-aware). If *any* dNSName is present and none
-        // matched, fail closed — RFC 6125 §6.4.4 forbids the CN
+        // matched, fail closed - RFC 6125 section 6.4.4 forbids the CN
         // fallback.
         let mut any_dns = false;
         let mut hit = false;
@@ -1105,7 +1074,7 @@ impl PeerCertificate {
         }
 
         // Legacy CN fallback. Exact case-insensitive match only;
-        // no wildcard support — radsecproxy's `certcncheck` does
+        // no wildcard support - radsecproxy's `certcncheck` does
         // not treat CN values as wildcard-bearing patterns.
         let mut cn_hit = false;
         self.cert.walk_common_names(|cn| {
@@ -1120,16 +1089,16 @@ impl PeerCertificate {
 }
 
 /// Match a `dNSName` SAN value `presented` against the requested
-/// hostname `expected` per RFC 6125 §6.4.3. Both inputs are
+/// hostname `expected` per RFC 6125 section 6.4.3. Both inputs are
 /// compared label-wise, case-insensitive ASCII; IDNA / U-label
 /// processing is the caller's responsibility (consumers that need
 /// it should normalize both sides before calling
 /// [`PeerCertificate::matches_hostname`]).
 fn dns_name_matches(presented: &str, expected: &str) -> bool {
     // Reject empty inputs and any presented value containing an
-    // embedded NUL — both indicate a malformed certificate (or
+    // embedded NUL - both indicate a malformed certificate (or
     // a cert smuggling extra labels past a naive parser) and the
-    // RFC 6125 algorithm only defines behaviour for well-formed
+    // RFC 6125 algorithm only defines behavior for well-formed
     // DNS names.
     if presented.is_empty() || expected.is_empty() {
         return false;
@@ -1156,8 +1125,8 @@ fn dns_name_matches(presented: &str, expected: &str) -> bool {
     for (i, (p, e)) in p_labels.iter().zip(e_labels.iter()).enumerate() {
         if i == 0 && *p == "*" {
             // Leftmost-only, full-label wildcard. Per RFC 6125
-            // §6.4.3 we additionally require the expected name
-            // to have at least three labels — a wildcard cert for
+            // section 6.4.3 we additionally require the expected name
+            // to have at least three labels - a wildcard cert for
             // `*.com` is rejected.
             if e_labels.len() < 3 {
                 return false;
@@ -1167,7 +1136,7 @@ fn dns_name_matches(presented: &str, expected: &str) -> bool {
             continue;
         }
         // Reject partial-label wildcards (`f*o`, `*foo`, `foo*`)
-        // outright — RFC 6125 §6.4.3 deprecates them and
+        // outright - RFC 6125 section 6.4.3 deprecates them and
         // radsecproxy treats them as no-match.
         if p.contains('*') {
             return false;
@@ -1202,43 +1171,36 @@ impl std::fmt::Debug for TlsContext {
 }
 
 impl TlsContext {
-    /// Whether this server context requires a trusted client certificate.
+    /// Returns `true` if this server context requires a trusted client
+    /// certificate.
     ///
     /// Returns `false` for client contexts and for server contexts created
     /// with [`Self::server_without_client_auth`]. Certificate-authenticated
-    /// protocols such as EAP-TLS must require this property.
+    /// protocols such as EAP-TLS require this property.
     #[must_use]
     pub fn requires_client_certificate(&self) -> bool {
         self.requires_client_certificate
     }
 
-    /// Build a server-side context with the supplied PEM
-    /// materials.
+    /// Creates a server-side context with mandatory mutual TLS from the
+    /// supplied PEM materials.
     ///
-    /// * `cert_chain_pem` — server certificate (leaf first; chain
-    ///   bytes after if any).
-    /// * `key_pem` — matching private key.
-    /// * `client_ca_pem` — concatenated PEM of the root CAs allowed
-    ///   to issue *client* certificates. Required: there is no
-    ///   system-CA fallback. RadSec listeners must own their trust
-    ///   anchors explicitly — a fallback to the platform store
-    ///   would silently let any publicly-issued certificate pass
-    ///   libssl's chain check, leaving cert-keyed authorization
-    ///   relying entirely on the consumer's `lookup_radsec_by_cert`
-    ///   to spot a spoofed Subject / SAN.
+    /// * `cert_chain_pem` - server certificate (leaf first, followed by
+    ///   any intermediates).
+    /// * `key_pem` - matching private key.
+    /// * `client_ca_pem` - concatenated PEM of root CAs allowed to issue
+    ///   client certificates. There is no system-CA fallback.
     ///
-    /// Mutual TLS is mandatory (`SSL_VERIFY_PEER |
-    /// SSL_VERIFY_FAIL_IF_NO_PEER_CERT`); chain validation is
-    /// performed by libssl. Application-level authorization
-    /// (cert-keyed lookups, SPKI pinning, etc.) runs *after* the
-    /// handshake completes by inspecting
-    /// [`TlsConnection::peer_certificate`].
+    /// Chain validation runs in libssl (`SSL_VERIFY_PEER |
+    /// SSL_VERIFY_FAIL_IF_NO_PEER_CERT`). Application-level authorization
+    /// (cert-keyed lookups, SPKI pinning) runs after the handshake completes
+    /// via [`TlsConnection::peer_certificate`].
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError`] for any libssl init / parse / mismatch
-    /// failure, or [`TlsError::Pem`] if `client_ca_pem` decodes to
-    /// no certificates.
+    /// Returns [`TlsError`] on any libssl initialization, parse, or
+    /// key-mismatch failure, or [`TlsError::Pem`] if `client_ca_pem` decodes
+    /// to no certificates.
     pub fn server(
         cert_chain_pem: &[u8],
         key_pem: &[u8],
@@ -1247,13 +1209,16 @@ impl TlsContext {
         Self::build(cert_chain_pem, key_pem, Some(client_ca_pem), false)
     }
 
-    /// Build a mutually authenticated client context with explicit trust anchors.
+    /// Creates a mutually authenticated client context with explicit trust
+    /// anchors.
     ///
-    /// Supply the client certificate chain (leaf first), its private key, and
-    /// a PEM bundle of trusted server CAs. There is no system-store fallback.
-    /// The expected DNS name or IP is set on `TlsConnection::connect`.
+    /// Supplies the client certificate chain (leaf first), its private key,
+    /// and a PEM bundle of trusted server CAs. There is no system-store
+    /// fallback. The expected DNS name or IP is set on
+    /// [`TlsConnection::connect`].
     ///
     /// # Errors
+    ///
     /// Returns initialization, certificate, key, or trust-store errors.
     pub fn client(
         cert_chain_pem: &[u8],
@@ -1263,39 +1228,25 @@ impl TlsContext {
         Self::build(cert_chain_pem, key_pem, Some(server_ca_pem), true)
     }
 
-    /// Build a server-side context that does **not** require the
-    /// peer to present a certificate.
+    /// Creates a server-side context that does not require the peer to
+    /// present a certificate.
     ///
-    /// Used by EAP methods that tunnel a separate authentication
-    /// exchange inside a server-authenticated TLS session
-    /// (EAP-PEAP, EAP-TTLS, EAP-FAST): the supplicant proves who
-    /// it is via the inner method (MS-CHAPv2, PAP, …) and the TLS
-    /// channel only protects that exchange. Mandating a client
-    /// certificate here would defeat the whole point.
+    /// Intended for tunneled EAP methods (EAP-PEAP, EAP-TTLS, EAP-FAST)
+    /// where the supplicant authenticates via an inner method and the TLS
+    /// channel only protects that exchange.
     ///
-    /// Compared to [`Self::server`]:
-    /// * `install_client_cas` is skipped (no `CertificateRequest`
-    ///   is sent during the handshake).
-    /// * Verify mode is left at libssl's default (`SSL_VERIFY_NONE`
-    ///   from the application's standpoint), so peers that do *not*
-    ///   present a certificate are accepted.
-    ///
-    /// All other hardening matches [`Self::server`] verbatim: TLS
-    /// 1.2 floor, key/cert pairing check, chain-depth cap, session
-    /// tickets disabled.
+    /// All other hardening matches [`Self::server`]: TLS 1.2 floor,
+    /// key/cert pairing check, chain-depth cap, and session tickets disabled.
     ///
     /// # Security caveat
     ///
-    /// **Do not use this constructor for RadSec listeners.** RadSec
-    /// requires mutual TLS (RFC 6614 §2.3); use [`Self::server`].
-    /// This constructor is exclusively for EAP-PEAP / EAP-TTLS /
-    /// EAP-FAST TLS sessions where authorization happens in an
-    /// inner method.
+    /// Do not use this constructor for RadSec listeners. RadSec requires
+    /// mutual TLS (RFC 6614 section 2.3); use [`Self::server`].
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError`] for any libssl init / parse / mismatch
-    /// failure.
+    /// Returns [`TlsError`] on any libssl initialization, parse, or
+    /// key-mismatch failure.
     pub fn server_without_client_auth(
         cert_chain_pem: &[u8],
         key_pem: &[u8],
@@ -1405,13 +1356,13 @@ impl TlsContext {
 
         if let Some(pem) = client_ca_pem {
             // Trust anchors for the *client* certs. Required for
-            // RadSec — see the doc comment on `server()` for why we
+            // RadSec - see the doc comment on `server()` for why we
             // don't fall back to the platform store.
             install_client_cas(&ctx, pem)?;
 
             // Mandatory mTLS for RadSec: peer MUST present a cert
             // and its chain MUST validate against the configured
-            // trust store. No application callback — passing
+            // trust store. No application callback - passing
             // libssl's check *is* the gate.
             // SAFETY: ctx valid; passing `None` for the verify
             // callback tells libssl to use its built-in chain-
@@ -1439,13 +1390,13 @@ impl TlsContext {
         // Disable session resumption. RadSec connections are
         // long-lived (one per NAS, kept open for the device's
         // lifetime), so neither TLS 1.2 session tickets nor TLS 1.3
-        // PSK resumption tickets buy anything — they only widen the
-        // attack surface (ticket-key compromise → offline
+        // PSK resumption tickets buy anything - they only widen the
+        // attack surface (ticket-key compromise -> offline
         // decryption of recorded sessions). Match `radsecproxy`'s
         // posture.
         // SAFETY: ctx valid; SSL_CTX_set_options OR-merges the new
         // flags with the existing option mask and returns the new
-        // value. The cast widens i32 to u32 — `SSL_OP_NO_TICKET` is
+        // value. The cast widens i32 to u32 - `SSL_OP_NO_TICKET` is
         // a positive bitflag (16384 today) and stays in range.
         #[allow(clippy::cast_sign_loss)]
         unsafe {
@@ -1548,7 +1499,7 @@ unsafe extern "C" fn name_free_thunk(p: *mut c_void) {
 /// in the TLS `CertificateRequest`.
 ///
 /// The DN list lets a NAS holding multiple client certificates pick
-/// the one that chains to a trusted CA without guessing — a soft
+/// the one that chains to a trusted CA without guessing - a soft
 /// interop requirement for RadSec deployments where peers may have
 /// certs from several issuers.
 fn install_client_cas(ctx: &SslCtx, pem: &[u8]) -> Result<(), TlsError> {
@@ -1627,8 +1578,8 @@ fn install_client_cas(ctx: &SslCtx, pem: &[u8]) -> Result<(), TlsError> {
 /// drive it. Cloning is not supported.
 pub struct TlsConnection {
     ssl: SslHandle,
-    rbio: NonNull<BIO>, // input — we BIO_write here
-    wbio: NonNull<BIO>, // output — we BIO_read here
+    rbio: NonNull<BIO>, // input - we BIO_write here
+    wbio: NonNull<BIO>, // output - we BIO_read here
     handshake_done: bool,
     expected_server_name: Option<String>,
     context: TlsContext, // keep the SSL_CTX alive
@@ -1639,10 +1590,11 @@ pub struct TlsConnection {
 unsafe impl Send for TlsConnection {}
 
 impl TlsConnection {
-    /// Whether the peer has closed its TLS sending direction with `close_notify`.
+    /// Returns `true` if the peer has closed its TLS sending direction with
+    /// `close_notify`.
     ///
-    /// Distinguishes a clean TLS close from `read` returning zero because more
-    /// ciphertext is needed.
+    /// Distinguishes a clean TLS close from [`read`](Self::read) returning
+    /// zero because more ciphertext is needed.
     #[must_use]
     pub fn received_close_notify(&self) -> bool {
         // SAFETY: ssl is valid; SSL_get_shutdown only inspects connection state.
@@ -1652,12 +1604,12 @@ impl TlsConnection {
         }
     }
 
-    /// Build a fresh server-side connection from `ctx`.
+    /// Creates a server-side connection from `ctx`.
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError::Init`] if `SSL_new` or either `BIO_new`
-    /// returns NULL.
+    /// Returns [`TlsError::Init`] if `ctx` is a client context or if
+    /// `SSL_new` or either `BIO_new` returns NULL.
     pub fn accept(ctx: &TlsContext) -> Result<Self, TlsError> {
         if ctx.is_client {
             return Err(TlsError::Init("server context required"));
@@ -1665,13 +1617,16 @@ impl TlsConnection {
         Self::new(ctx)
     }
 
-    /// Build a client connection, requiring a matching server DNS or IP SAN.
+    /// Creates a client connection that requires a matching server DNS or IP
+    /// SAN.
     ///
     /// DNS names are sent as SNI; IP addresses are verified without SNI.
     /// Common-Name fallback is disabled.
     ///
     /// # Errors
-    /// Rejects server contexts, empty/NUL-containing names, and TLS init errors.
+    ///
+    /// Returns [`TlsError::Init`] for server contexts, empty or
+    /// NUL-containing names, and TLS initialization failures.
     pub fn connect(ctx: &TlsContext, expected_name: &str) -> Result<Self, TlsError> {
         if !ctx.is_client {
             return Err(TlsError::Init("client context required"));
@@ -1721,13 +1676,11 @@ impl TlsConnection {
         })
     }
 
-    /// Push ciphertext bytes from the network into the input BIO.
+    /// Feeds ciphertext bytes from the network into the input BIO.
     ///
     /// # Errors
     ///
-    /// Surfaces [`TlsError::Io`] if the BIO refuses the write
-    /// (which shouldn't happen for a memory BIO — they grow as
-    /// needed).
+    /// Returns [`TlsError::Io`] if the BIO refuses the write.
     pub fn feed_input(&mut self, bytes: &[u8]) -> Result<usize, TlsError> {
         if bytes.is_empty() {
             return Ok(0);
@@ -1748,16 +1701,16 @@ impl TlsConnection {
         Ok(usize::try_from(n).expect("n >= 0"))
     }
 
-    /// Pull ciphertext bytes out of the output BIO into `out`.
+    /// Drains ciphertext bytes from the output BIO into `out`.
     ///
-    /// Returns the number of bytes written. May be 0 if the output
-    /// BIO is empty (caller should call [`process`](Self::process)
-    /// first to drive the state machine forward).
+    /// Returns the number of bytes written, or `0` if the output BIO is
+    /// empty (call [`process`](Self::process) first to advance the state
+    /// machine).
     ///
     /// # Errors
     ///
-    /// Surfaces [`TlsError::Io`] if `BIO_read` fails for a reason
-    /// other than "no data available".
+    /// Returns [`TlsError::Io`] if `BIO_read` fails for a reason other than
+    /// no data available.
     pub fn take_output(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
         if out.is_empty() {
             return Ok(0);
@@ -1778,22 +1731,12 @@ impl TlsConnection {
         Ok(usize::try_from(n).expect("n >= 0"))
     }
 
-    /// Borrow the ciphertext currently queued in the output BIO,
-    /// without copying. The returned slice points directly at the
-    /// BIO's internal buffer; it is valid until the next mutating
-    /// call on this connection (write / process / consume_output /
-    /// drop), which the borrow checker enforces via `&mut self`.
+    /// Borrows the ciphertext currently queued in the output BIO without
+    /// copying.
     ///
-    /// Returns an empty slice if the BIO is empty.
-    ///
-    /// Pair with [`consume_output`](Self::consume_output) once the
-    /// bytes have been pushed to the network — otherwise the next
-    /// call returns the same bytes again.
-    ///
-    /// This is the zero-copy alternative to
-    /// [`take_output`](Self::take_output) and is what the async
-    /// transport adapter uses to avoid an extra `memcpy` per
-    /// outbound TLS record.
+    /// Returns an empty slice if the BIO is empty. Pair with
+    /// [`consume_output`](Self::consume_output) after writing the bytes to
+    /// the network; otherwise the next call returns the same bytes again.
     #[must_use]
     pub fn pending_output(&mut self) -> &[u8] {
         let mut ptr: *const u8 = std::ptr::null();
@@ -1815,13 +1758,14 @@ impl TlsConnection {
         unsafe { std::slice::from_raw_parts(ptr, len) }
     }
 
-    /// Discard everything currently queued in the output BIO.
-    /// Call after a successful `pending_output` + network write.
+    /// Discards all bytes currently queued in the output BIO.
+    ///
+    /// Call after writing the slice returned by
+    /// [`pending_output`](Self::pending_output) to the network.
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError::Io`] if `BIO_reset` fails (should not
-    /// happen for a memory BIO).
+    /// Returns [`TlsError::Io`] if `BIO_reset` fails.
     pub fn consume_output(&mut self) -> Result<(), TlsError> {
         // SAFETY: wbio valid for the lifetime of `self`.
         if unsafe { BIO_reset(self.wbio.as_ptr()) } != 1 {
@@ -1830,16 +1774,16 @@ impl TlsConnection {
         Ok(())
     }
 
-    /// Drive the handshake state machine forward as far as it can
-    /// go without more network input.
+    /// Advances the handshake state machine as far as possible without more
+    /// network input.
     ///
-    /// Returns the current state: see [`HandshakeState`].
+    /// Returns the current [`HandshakeState`].
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError::Handshake`] on any unrecoverable
-    /// handshake failure — bad cert, protocol error, missing client
-    /// cert, chain validation failure, …
+    /// Returns [`TlsError::Handshake`] on any unrecoverable handshake
+    /// failure (bad certificate, protocol error, missing client certificate,
+    /// or chain validation failure).
     pub fn process(&mut self) -> Result<HandshakeState, TlsError> {
         if self.handshake_done {
             return Ok(HandshakeState::Established);
@@ -1877,20 +1821,20 @@ impl TlsConnection {
         }
     }
 
-    /// `true` iff the handshake hasn't yet completed successfully.
+    /// Returns `true` if the handshake has not yet completed successfully.
     #[must_use]
     pub fn is_handshaking(&self) -> bool {
         !self.handshake_done
     }
 
-    /// Read decrypted plaintext into `out`. Returns 0 on clean
-    /// close-notify or when more network input is needed; returns
-    /// [`TlsError::Io`] on a record-layer failure mid-session.
+    /// Reads decrypted plaintext into `out`.
+    ///
+    /// Returns `0` on clean `close_notify` or when more network input is
+    /// needed.
     ///
     /// # Errors
     ///
-    /// Surfaces [`TlsError::Io`] for any non-recoverable record
-    /// layer error.
+    /// Returns [`TlsError::Io`] on a non-recoverable record-layer failure.
     pub fn read(&mut self, out: &mut [u8]) -> Result<usize, TlsError> {
         if out.is_empty() {
             return Ok(0);
@@ -1925,15 +1869,15 @@ impl TlsConnection {
         }
     }
 
-    /// Encrypt `bytes` into the output BIO. Returns the number of
-    /// plaintext bytes accepted; the caller must subsequently call
-    /// [`take_output`](Self::take_output) to drain the produced
-    /// ciphertext.
+    /// Encrypts `bytes` into the output BIO and returns the number of
+    /// plaintext bytes accepted.
+    ///
+    /// Drain the produced ciphertext via [`take_output`](Self::take_output)
+    /// or [`pending_output`](Self::pending_output).
     ///
     /// # Errors
     ///
-    /// Surfaces [`TlsError::Io`] for any non-recoverable record
-    /// layer error.
+    /// Returns [`TlsError::Io`] on a non-recoverable record-layer failure.
     pub fn write(&mut self, bytes: &[u8]) -> Result<usize, TlsError> {
         if bytes.is_empty() {
             return Ok(0);
@@ -1967,18 +1911,15 @@ impl TlsConnection {
         }
     }
 
-    /// `true` iff the SSL has buffered plaintext ready for `read`
-    /// without needing more network input.
+    /// Returns `true` if decrypted plaintext is buffered and ready for
+    /// [`read`](Self::read) without more network input.
     #[must_use]
     pub fn has_plaintext_pending(&self) -> bool {
         // SAFETY: ssl valid.
         unsafe { SSL_pending(self.ssl.0.as_ptr()) > 0 }
     }
 
-    /// Take ownership of the peer's leaf certificate, if the
-    /// handshake has completed. This is the entry point for
-    /// post-handshake authorization (cert-keyed lookups, SPKI
-    /// pinning, Subject / SAN matching).
+    /// Returns the peer's leaf certificate if the handshake has completed.
     #[must_use]
     pub fn peer_certificate(&self) -> Option<PeerCertificate> {
         if !self.handshake_done {
@@ -1992,36 +1933,28 @@ impl TlsConnection {
         NonNull::new(raw).map(PeerCertificate::from_owned)
     }
 
-    /// Export keying material from the completed TLS session
-    /// (RFC 5705 / RFC 8446 §7.5), the primitive every EAP method
-    /// layered over TLS uses to derive its MSK + EMSK.
+    /// Exports keying material from the completed TLS session (RFC 5705 /
+    /// RFC 8446 section 7.5).
     ///
-    /// Typical labels:
-    /// - `"client EAP encryption"` — EAP-TLS (RFC 5216 §2.3),
-    ///   EAP-TTLS (RFC 5281 §11), PEAPv0.
-    /// - `"client PEAP encryption"` — PEAPv1.
-    /// - `"EXPORTER_EAP_TLS_Key_Material"` — EAP-TLS over TLS 1.3
-    ///   (RFC 9190 §2.3).
+    /// Typical EAP labels:
+    /// - `"client EAP encryption"` - EAP-TLS (RFC 5216 section 2.3),
+    ///   EAP-TTLS (RFC 5281 section 11), PEAPv0.
+    /// - `"client PEAP encryption"` - PEAPv1.
+    /// - `"EXPORTER_EAP_TLS_Key_Material"` - EAP-TLS over TLS 1.3
+    ///   (RFC 9190 section 2.3).
     ///
-    /// EAP methods customarily request 128 bytes (`out_len = 128`),
-    /// split as `MSK = out[0..64]`, `EMSK = out[64..128]`. The
-    /// authentication server then takes `MSK[0..32]` as the
-    /// MS-MPPE-Recv-Key and `MSK[32..64]` as the MS-MPPE-Send-Key
-    /// (note the RECV/SEND order — that's RFC 5216 §2.3).
+    /// EAP methods typically request 128 bytes (`MSK = out[0..64]`,
+    /// `EMSK = out[64..128]`), with `MSK[0..32]` as `MS-MPPE-Recv-Key` and
+    /// `MSK[32..64]` as `MS-MPPE-Send-Key` (RFC 5216 section 2.3).
     ///
-    /// `context` is the optional TLS-Exporter context value. Most
-    /// EAP labels pass `None`; PEAPv1 / EAP-FAST pass method-specific
-    /// bytes. A `Some(&[])` (empty slice) is **semantically different**
-    /// from `None` per RFC 5705 §4 and we propagate that distinction
-    /// to libssl via the `use_context` flag.
+    /// `context` is the optional TLS-Exporter context value. Passing
+    /// `Some(&[])` differs from `None` per RFC 5705 section 4 and is
+    /// propagated to libssl via `use_context`.
     ///
     /// # Errors
     ///
-    /// - [`TlsError::Handshake`] — the handshake has not yet
-    ///   finished; no keying material is available.
-    /// - [`TlsError::Ssl`] — `SSL_export_keying_material` failed
-    ///   (e.g. label exceeded libssl's length cap, or the
-    ///   negotiated cipher suite forbids exporters).
+    /// - [`TlsError::Handshake`] if the handshake has not finished.
+    /// - [`TlsError::Ssl`] if `SSL_export_keying_material` fails.
     pub fn export_keying_material(
         &self,
         label: &str,
@@ -2034,7 +1967,7 @@ impl TlsConnection {
             ));
         }
         let (ctx_ptr, ctx_len, use_context) = match context {
-            // RFC 5705 §4: `use_context = 1` with `context_len = 0`
+            // RFC 5705 section 4: `use_context = 1` with `context_len = 0`
             // is the documented way to request the "empty context"
             // derivation, which differs from the no-context case.
             Some(c) => (c.as_ptr(), c.len(), 1 as c_int),
@@ -2043,7 +1976,7 @@ impl TlsConnection {
         // SAFETY: ssl valid (Drop has not run); out slice is
         // exclusively borrowed for the call duration; label is
         // borrowed for the call and passed with its byte length
-        // (not nul-terminated — libssl uses `label_len`, not
+        // (not nul-terminated - libssl uses `label_len`, not
         // `strlen`); context pointer is either null with len 0 or a
         // valid borrow with matching length; numeric casts are
         // checked below.
@@ -2066,29 +1999,20 @@ impl TlsConnection {
         }
     }
 
-    /// Send a TLS `close_notify` alert.
+    /// Sends a TLS `close_notify` alert.
     ///
-    /// `SSL_shutdown` is the proper way to terminate a TLS session:
-    /// without it the peer logs a truncation / abrupt-close and may
-    /// (legitimately) treat the connection as suspect. We perform
-    /// the *first half* of the bidirectional shutdown here — the
-    /// caller is expected to drain any produced ciphertext via
-    /// [`pending_output`](Self::pending_output) /
-    /// [`take_output`](Self::take_output) and write it to the
-    /// network, then close the socket. Waiting for the peer's
-    /// reciprocal `close_notify` would block the connection task on
-    /// teardown for no real benefit on RadSec, where the upper
-    /// layer is already done.
+    /// Performs the first half of bidirectional shutdown; drain any produced
+    /// ciphertext via [`pending_output`](Self::pending_output) or
+    /// [`take_output`](Self::take_output) and write it to the network before
+    /// closing the socket.
     ///
-    /// Returns `true` if the shutdown was initiated (or was already
-    /// complete); `false` if libssl reported a non-recoverable
-    /// error. Either way the caller should drop the connection
-    /// after attempting to flush the output BIO.
+    /// Returns `true` if shutdown was initiated or already complete, or
+    /// `false` if libssl reported a non-recoverable error.
     pub fn shutdown(&mut self) -> bool {
         // SAFETY: ssl valid. `SSL_shutdown` returns:
-        //   1  — bidirectional shutdown complete
-        //   0  — close_notify sent, peer's not yet received
-        //  <0  — error (or WANT_READ/WANT_WRITE)
+        //   1  - bidirectional shutdown complete
+        //   0  - close_notify sent, peer's not yet received
+        //  <0  - error (or WANT_READ/WANT_WRITE)
         let r = unsafe { SSL_shutdown(self.ssl.0.as_ptr()) };
         if r >= 0 {
             return true;
@@ -2098,17 +2022,8 @@ impl TlsConnection {
         matches!(err, SSL_ERROR_WANT_READ | SSL_ERROR_WANT_WRITE)
     }
 
-    /// Returns `true` iff the negotiated record-layer version is
-    /// TLS 1.3 or later. Returns `false` before the handshake has
-    /// progressed past `ServerHello` (i.e. while `SSL_version` is
-    /// still reporting the placeholder value).
-    ///
-    /// EAP methods that derive keying material need this to pick
-    /// the right exporter label (RFC 5216's `"client EAP
-    /// encryption"` vs. RFC 9190's
-    /// `"EXPORTER_EAP_TLS_Key_Material"`) and to know whether to
-    /// emit the RFC 9190 §2.5 commitment message before computing
-    /// the MSK.
+    /// Returns `true` if the negotiated record-layer version is TLS 1.3 or
+    /// later, or `false` before negotiation completes past `ServerHello`.
     #[must_use]
     pub fn is_tls13(&self) -> bool {
         // SAFETY: ssl valid; SSL_version returns the negotiated
@@ -2119,20 +2034,15 @@ impl TlsConnection {
         version >= TLS1_3_VERSION
     }
 
-    /// Request a TLS 1.3 traffic-key update (RFC 8446 §4.6.3).
+    /// Requests a TLS 1.3 traffic-key update (RFC 8446 section 4.6.3).
     ///
-    /// Used by the RadSec connection driver to bound the data
-    /// volume protected by a single set of traffic keys on
-    /// long-lived sessions. No-op (returns `Ok(false)`) if the
-    /// negotiated protocol is below TLS 1.3 or if a key update is
-    /// already in flight. The produced ciphertext is queued in the
-    /// output BIO and must be drained by the caller in the usual
-    /// way.
+    /// Returns `Ok(false)` if the negotiated protocol is below TLS 1.3 or if
+    /// a key update is already in flight. Drain the produced ciphertext from
+    /// the output BIO as usual.
     ///
     /// # Errors
     ///
-    /// Returns [`TlsError::Ssl`] if libssl rejects the request
-    /// (shouldn't happen for a healthy session).
+    /// Returns [`TlsError::Ssl`] if libssl rejects the request.
     pub fn request_key_update(&mut self) -> Result<bool, TlsError> {
         // SAFETY: ssl valid; SSL_version returns the negotiated
         // protocol number once the handshake has completed.

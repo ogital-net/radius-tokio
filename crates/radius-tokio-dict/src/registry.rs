@@ -21,9 +21,9 @@
 //!
 //! Each per-group dispatcher is a `match` expression that the compiler
 //! is free to compile to a direct branch, an `if`-chain, or a jump
-//! table. Lookups cascade across enabled groups in declaration order
-//! and short-circuit on the first hit. There is no `.rodata` slice to
-//! scan and no `&'static AttributeEntry` materialised at compile time;
+//! table. Lookups cascade across the groups registered below in declaration
+//! order and short-circuit on the first hit. There is no `.rodata` slice to
+//! scan and no `&'static AttributeEntry` materialized at compile time;
 //! the returned [`AttrInfo`] / [`VendorInfo`] are small `Copy` records
 //! assembled on demand from inline name string-slice literals plus a
 //! one-byte [`AttrKind`].
@@ -32,15 +32,14 @@
 //!
 //! Lookups silently skip groups whose Cargo feature is off. A consumer
 //! that builds with `--no-default-features` gets `None` for every
-//! attribute, which is the right behaviour: we should not pretend to
-//! know names we have not been asked to compile in.
+//! attribute.
 
 use super::{AttrInfo, VendorInfo};
 
-/// Cascade a `lookup`-style call across every enabled `dict-*`
-/// dictionary group, short-circuiting on the first `Some(_)`.
+/// Cascade a `lookup`-style call across each `dict-*` group registered
+/// below, short-circuiting on the first `Some(_)`.
 ///
-/// Centralising the per-feature `cfg` list here means adding a new
+/// Centralizing the per-feature `cfg` list here means adding a new
 /// dictionary group is a single-line edit (in `generated.rs` and
 /// `Cargo.toml`) instead of fanning out across each registry entry
 /// point.
@@ -102,53 +101,43 @@ macro_rules! cascade_lookup {
     }};
 }
 
-/// Look up a top-level attribute by its 1-byte type code.
+/// Looks up a top-level attribute by its 1-byte type code.
 ///
 /// Returns the first matching entry (RFC tables consulted first) with
-/// a single-component OID and no owning vendor. TLV / extended
-/// children (multi-component OIDs) are excluded by the codegen.
+/// a single-component OID and no owning vendor. Multi-component TLV and
+/// extended children are excluded.
 #[must_use]
 pub fn attribute(code: u8) -> Option<AttrInfo> {
     cascade_lookup!(lookup(code))
 }
 
-/// Look up a Vendor-Specific Attribute by `(PEN, vendor-type)`.
+/// Looks up a Vendor-Specific Attribute by `(vendor_id, vendor_type)`.
 ///
-/// Searches every enabled dictionary group; the first hit wins. Sub-VSA
-/// (multi-component OID) entries are excluded by the codegen.
+/// Searches enabled dictionary groups in order; the first hit wins.
+/// Multi-component sub-VSA entries are excluded.
 #[must_use]
 pub fn vsa(vendor_id: u32, vendor_type: u8) -> Option<AttrInfo> {
     cascade_lookup!(lookup_vsa(vendor_id, vendor_type))
 }
 
-/// Look up a `VENDOR` directive by its IANA Private Enterprise Number.
+/// Looks up a `VENDOR` entry by its IANA Private Enterprise Number.
 #[must_use]
 pub fn vendor(id: u32) -> Option<VendorInfo> {
     cascade_lookup!(lookup_vendor(id))
 }
 
-/// Look up a TLV child by its `(parent, child)` 1-byte codes inside the
-/// top-level (non-vendor) RFC namespace.
-///
-/// Use when the parent attribute is itself `AttrKind::Tlv` and the
-/// payload holds back-to-back `[type, length, value]` triples — each
-/// inner `type` resolves to a leaf `AttrInfo` via this lookup.
+/// Looks up a TLV child by its `(parent, child)` 1-byte codes in the
+/// top-level RFC namespace.
 #[must_use]
 pub fn tlv_child(parent: u8, child: u8) -> Option<AttrInfo> {
     cascade_lookup!(lookup_tlv(parent, child))
 }
 
-/// Resolve an enumerator name for `attribute`'s integer value `number`.
+/// Resolves an enumerator name for `attribute`'s integer value `number`.
 ///
-/// `attribute` is the dictionary name (e.g. `"Service-Type"`); it is
-/// matched case-sensitively, exactly as written in the dictionary.
-/// Returns `None` for unknown enumerators.
-///
-/// Dispatches into each enabled dictionary group's generated
-/// `values::value_name(attr, number)` (a string `match` that routes
-/// into the appropriate typed newtype's `name()` impl). The first
-/// hit wins. Non-integer attributes carry no typed enumerators and
-/// are never resolved here.
+/// `attribute` is matched case-sensitively against the dictionary name
+/// (e.g. `"Service-Type"`). Returns `None` for unknown enumerators or
+/// non-integer attributes.
 #[must_use]
 pub fn value_name(attribute: &str, number: i64) -> Option<&'static str> {
     // Each closure resolves the lookup against one enabled dictionary

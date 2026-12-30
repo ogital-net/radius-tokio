@@ -2,21 +2,21 @@
 //!
 //! Sister to `radsec_e2e_ip.rs`, which exercises the IP-gated mode
 //! against a single client cert. This test verifies the default
-//! cert-keyed mode (RFC 6614 §2.5):
+//! cert-keyed mode (RFC 6614 section 2.5):
 //!
 //! ```text
-//!   radclient ──UDP──▶ radsecproxy ──TLS(alice cert)──▶ │ server's
-//!   radclient ──UDP──▶ radsecproxy ──TLS(bob   cert)──▶ │ ClientStore
-//!                       (one process, two tls blocks)   │ maps the
-//!                                                       │ peer cert
-//!                                                       │ to the
-//!                                                       │ matching
-//!                                                       │ Client
+//!   radclient --UDP--> radsecproxy --TLS(alice cert)--> | server's
+//!   radclient --UDP--> radsecproxy --TLS(bob   cert)--> | ClientStore
+//!                       (one process, two tls blocks)   | maps the
+//!                                                       | peer cert
+//!                                                       | to the
+//!                                                       | matching
+//!                                                       | Client
 //! ```
 //!
 //! Two separate clients ("alice" and "bob") share the same CA but
 //! present distinct leaf certs and are registered with **distinct
-//! shared secrets**. A wrong cert→client mapping in our server
+//! shared secrets**. A wrong cert->client mapping in our server
 //! would cause radsecproxy to reject the reply's
 //! Message-Authenticator and the upstream radclient flow to time
 //! out. Both flows passing means cert-keyed dispatch is correct.
@@ -58,9 +58,9 @@ impl Handler for AcceptAll {
 /// Cert-keyed `ClientStore`: maps a peer's hostname to a
 /// pre-registered [`Client`] via
 /// [`PeerCertificate::matches_hostname`], which implements RFC
-/// 6125 §6.4.3 (SAN dNSName preferred, leftmost-label wildcards,
+/// 6125 section 6.4.3 (SAN dNSName preferred, leftmost-label wildcards,
 /// IP-literal expectations matched against iPAddress SANs). RFC
-/// 6614 §2.3 mandates a SAN on RadSec leaves and RFC 6125 §6.4.4
+/// 6614 section 2.3 mandates a SAN on RadSec leaves and RFC 6125 section 6.4.4
 /// deprecates Common Name matching, so we pass
 /// `allow_common_name = false`. Real deployments would back this
 /// with a database; the test uses a frozen in-memory map.
@@ -77,7 +77,7 @@ impl ClientStore for SanStore {
 
     // Pre-handshake admission defaults to `false` (deny). The
     // test runs everything on loopback against an ephemeral CA,
-    // so opening the gate to any source is safe — the mTLS
+    // so opening the gate to any source is safe - the mTLS
     // handshake against the listener's trust store rejects
     // anyone without the test client cert.
     fn admit_radsec(&self, _src: SocketAddr) -> impl Future<Output = bool> + Send {
@@ -90,7 +90,7 @@ impl ClientStore for SanStore {
         peer: &PeerCertificate,
     ) -> impl Future<Output = Option<Arc<Client>>> + Send {
         // Iterate the registry and let `matches_hostname` do the
-        // RFC 6125 §6.4.3 SAN walk for us; CN fallback disabled.
+        // RFC 6125 section 6.4.3 SAN walk for us; CN fallback disabled.
         let hit = self
             .clients_by_name
             .iter()
@@ -196,12 +196,12 @@ async fn radsec_cert_keyed_dispatches_to_correct_client() {
     // Each client has its own RadSec-leg shared secret. If the
     // server mis-dispatches and uses the wrong secret to seal the
     // reply, radsecproxy will reject the Message-Authenticator and
-    // the radclient call below will fail. RFC 6614 §2.6 says the
+    // the radclient call below will fail. RFC 6614 section 2.6 says the
     // literal string "radsec" SHOULD be used; we deliberately use
     // *different* strings here to make a mis-dispatch detectable.
     let alice_secret = "secret-for-alice";
     let bob_secret = "secret-for-bob";
-    // UDP secret between radclient and radsecproxy — not on the
+    // UDP secret between radclient and radsecproxy - not on the
     // RadSec leg, identical for both flows.
     let client_secret = "testing123";
 
@@ -241,8 +241,8 @@ async fn radsec_cert_keyed_dispatches_to_correct_client() {
     // ---- spawn radsecproxy with two TLS profiles -----------------
     //
     // Realm-based routing:
-    //   User-Name "u@alice" → realm "alice" → server srv_alice
-    //   User-Name "u@bob"   → realm "bob"   → server srv_bob
+    //   User-Name "u@alice" -> realm "alice" -> server srv_alice
+    //   User-Name "u@bob"   -> realm "bob"   -> server srv_bob
     //
     // Each upstream uses its own TLS leg (own client cert + own
     // RadSec shared secret) but points at the same RadSec listener

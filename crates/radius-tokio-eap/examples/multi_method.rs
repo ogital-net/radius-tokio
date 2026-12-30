@@ -16,7 +16,7 @@
 //! ```
 //!
 //! On startup the example writes two `eapol_test` config files and
-//! prints both invocations — one for the PEAP path, one for the
+//! prints both invocations - one for the PEAP path, one for the
 //! EAP-MD5 (Nak) path. Drive them from another shell:
 //!
 //! ```text

@@ -1,21 +1,21 @@
 //! Trait surface for **inner** EAP methods carried inside a TLS
 //! tunnel (PEAP today; EAP-TTLS in the future).
 //!
-//! The split exists because the outer driver (PEAP / TTLS) is
+//! The split exists because the PEAP outer driver is
 //! responsible for TLS framing, fragmentation, MSK derivation, and
 //! the eventual `EAP-Success` / `EAP-Failure` on the *outer* EAP
 //! conversation. The inner method only sees plaintext EAP packets:
 //!
 //! ```text
-//!   peer ─┐                                ┌─ server
-//!         │   outer TLS-EAP fragments      │
-//!         ├────────────────────────────────┤
-//!         │                                │
-//!         │   plaintext inner EAP          │
-//!         │   ┌──────────────┐             │
-//!         └──▶│ InnerEap     │◀────────────┘
-//!             │ (this trait) │
-//!             └──────────────┘
+//!   peer -+                                +- server
+//!         |   outer TLS-EAP fragments      |
+//!         +--------------------------------+
+//!         |                                |
+//!         |   plaintext inner EAP          |
+//!         |   +--------------+             |
+//!         +-->| InnerEap     |<------------+
+//!             | (this trait) |
+//!             +--------------+
 //! ```
 //!
 //! Inner methods are EAP-aware state machines: they consume
@@ -39,48 +39,38 @@ use crate::Error;
 /// session terminates. They are `Send` so that the outer handler
 /// can move them across `.await` points; they need not be `Sync`.
 pub trait InnerEap: Send {
-    /// Verified username to expose after the inner method succeeds.
+    /// Returns the verified username to expose after the inner method
+    /// succeeds.
     fn authenticated_identity(&self) -> Option<&[u8]> {
         None
     }
 
-    /// Build the first inner EAP packet the server sends right
-    /// after the TLS handshake completes.
+    /// Builds the first inner EAP packet sent immediately after the TLS
+    /// handshake completes.
     ///
-    /// The conventional choice is `EAP-Request/Identity`, which
-    /// lets the inner method bind the username to the established
-    /// TLS channel rather than trusting the outer identity (often
-    /// an anonymous placeholder like `"anonymous@example.com"`).
-    /// Implementations may instead start directly with a
-    /// method-specific request (e.g. an `EAP-Request/MSCHAPv2`
-    /// Challenge) when re-binding identity isn't needed.
-    ///
-    /// `outer_attributes` is the raw attribute region of the
-    /// outer Access-Request currently being processed; methods
-    /// that surface it to credential / verifier traits (via
-    /// [`crate::Outer`]) thread it straight through.
-    /// Others ignore it.
+    /// `outer_attributes` is the raw attribute region of the current
+    /// `Access-Request`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Eap`] if packet construction fails or
-    /// [`Error::Tls`] for unexpected lower-layer failures.
+    /// Returns [`Error::Eap`] if packet construction fails or [`Error::Tls`]
+    /// for lower-layer failures.
     fn start<'a>(
         &'a mut self,
         outer_attributes: &'a [u8],
     ) -> impl Future<Output = Result<Vec<u8>, Error>> + Send + 'a;
 
-    /// Process one inner EAP-Response from the peer, returning the
-    /// next outcome. `peer_packet` is a full EAP packet
-    /// (Code/Id/Length/Type/Data) decrypted from the TLS tunnel.
+    /// Processes one decrypted inner `EAP-Response` packet and returns the
+    /// next [`InnerOutcome`].
     ///
-    /// `outer_attributes` carries the outer Access-Request
-    /// attribute region as for [`InnerEap::start`].
+    /// `peer_packet` is a full EAP packet (`Code | Id | Length | Type | Data`)
+    /// decrypted from the TLS tunnel; `outer_attributes` carries the outer
+    /// `Access-Request` attribute region.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Eap`] on malformed inner packets or
-    /// [`Error::Tls`] / method-specific errors otherwise.
+    /// Returns [`Error::Eap`] on malformed inner packets or method-specific
+    /// errors.
     fn step<'a>(
         &'a mut self,
         peer_packet: &'a [u8],
@@ -92,7 +82,7 @@ pub trait InnerEap: Send {
 /// when treated uniformly).
 #[derive(Debug)]
 pub enum InnerOutcome {
-    /// Inner conversation still running — send this full EAP
+    /// Inner conversation still running - send this full EAP
     /// packet to the peer (wrapped in a TLS application-data
     /// record by the outer driver).
     Continue(Vec<u8>),
@@ -116,11 +106,10 @@ pub enum InnerOutcome {
 pub trait InnerFactory: Send + Sync + 'static {
     /// Concrete inner method type produced by this factory.
     type Inner: InnerEap;
-    /// Build a fresh inner state machine for a new PEAP session.
+    /// Creates a fresh inner state machine for a new PEAP session.
     ///
     /// # Errors
     ///
-    /// Returns whatever error the inner method surfaces during
-    /// construction.
+    /// Returns any error surfaced during construction.
     fn create(&self) -> Result<Self::Inner, Error>;
 }

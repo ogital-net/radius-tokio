@@ -1,4 +1,4 @@
-//! RADIUS packet header parsing (RFC 2865 §3).
+//! RADIUS packet header parsing (RFC 2865 section 3).
 //!
 //! The fixed header is the first 20 bytes of every RADIUS packet:
 //!
@@ -21,23 +21,23 @@
 
 use std::fmt;
 
-/// Smallest legal RADIUS packet: a header with no attributes (RFC 2865 §3).
+/// Smallest legal RADIUS packet: a header with no attributes (RFC 2865 section 3).
 pub const MIN_PACKET_LEN: usize = 20;
 
-/// Largest legal RADIUS packet (RFC 2865 §3). Both the wire length
-/// field and any datagram we accept are bounded by this.
+/// Largest legal RADIUS packet (RFC 2865 section 3). Both the wire length
+/// field and any accepted datagram are bounded by this value.
 pub const MAX_PACKET_LEN: usize = 4096;
 
-/// RADIUS message code (RFC 2865 §3 field "Code").
+/// RADIUS message code (RFC 2865 section 3 field "Code").
 ///
-/// Modelled as a thin newtype around the wire byte so the parser stays
-/// total: any value an NAS hands us round-trips without loss, and known
+/// Modeled as a thin newtype around the wire byte so the parser stays
+/// total: any value a NAS sends round-trips without loss, and known
 /// codes are exposed as associated constants for ergonomic matching.
 ///
 /// ```ignore
 /// match header.code {
-///     Code::ACCESS_REQUEST => { /* … */ }
-///     Code::ACCOUNTING_REQUEST => { /* … */ }
+///     Code::ACCESS_REQUEST => { /* ... */ }
+///     Code::ACCOUNTING_REQUEST => { /* ... */ }
 ///     other => { /* unknown / unsupported */ }
 /// }
 /// ```
@@ -45,39 +45,40 @@ pub const MAX_PACKET_LEN: usize = 4096;
 pub struct Code(pub u8);
 
 impl Code {
-    /// `Access-Request` (RFC 2865 §4.1).
+    /// `Access-Request` (RFC 2865 section 4.1).
     pub const ACCESS_REQUEST: Code = Code(1);
-    /// `Access-Accept` (RFC 2865 §4.2).
+    /// `Access-Accept` (RFC 2865 section 4.2).
     pub const ACCESS_ACCEPT: Code = Code(2);
-    /// `Access-Reject` (RFC 2865 §4.3).
+    /// `Access-Reject` (RFC 2865 section 4.3).
     pub const ACCESS_REJECT: Code = Code(3);
-    /// `Accounting-Request` (RFC 2866 §4.1).
+    /// `Accounting-Request` (RFC 2866 section 4.1).
     pub const ACCOUNTING_REQUEST: Code = Code(4);
-    /// `Accounting-Response` (RFC 2866 §4.2).
+    /// `Accounting-Response` (RFC 2866 section 4.2).
     pub const ACCOUNTING_RESPONSE: Code = Code(5);
-    /// `Access-Challenge` (RFC 2865 §4.4).
+    /// `Access-Challenge` (RFC 2865 section 4.4).
     pub const ACCESS_CHALLENGE: Code = Code(11);
     /// `Status-Server` (RFC 5997).
     pub const STATUS_SERVER: Code = Code(12);
     /// `Status-Client` (RFC 5997, experimental).
     pub const STATUS_CLIENT: Code = Code(13);
-    /// `Disconnect-Request` (RFC 5176 §2.1).
+    /// `Disconnect-Request` (RFC 5176 section 2.1).
     pub const DISCONNECT_REQUEST: Code = Code(40);
-    /// `Disconnect-ACK` (RFC 5176 §2.1).
+    /// `Disconnect-ACK` (RFC 5176 section 2.1).
     pub const DISCONNECT_ACK: Code = Code(41);
-    /// `Disconnect-NAK` (RFC 5176 §2.1).
+    /// `Disconnect-NAK` (RFC 5176 section 2.1).
     pub const DISCONNECT_NAK: Code = Code(42);
-    /// `CoA-Request` (RFC 5176 §2.2).
+    /// `CoA-Request` (RFC 5176 section 2.2).
     pub const COA_REQUEST: Code = Code(43);
-    /// `CoA-ACK` (RFC 5176 §2.2).
+    /// `CoA-ACK` (RFC 5176 section 2.2).
     pub const COA_ACK: Code = Code(44);
-    /// `CoA-NAK` (RFC 5176 §2.2).
+    /// `CoA-NAK` (RFC 5176 section 2.2).
     pub const COA_NAK: Code = Code(45);
 }
 
 impl Code {
-    /// Human-readable name for known codes, e.g. `"Access-Request"`.
-    /// Returns `"Unknown"` for codes the parser does not enumerate.
+    /// Returns the human-readable name for known codes, such as `"Access-Request"`.
+    ///
+    /// Returns `"Unknown"` for codes not enumerated by this parser.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -119,24 +120,24 @@ impl fmt::Display for Code {
 /// stay in the source buffer and are walked separately.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
-    /// Message type (RFC 2865 §3 "Code").
+    /// Message type (RFC 2865 section 3 "Code").
     pub code: Code,
-    /// Request/response correlation byte (RFC 2865 §3 "Identifier").
+    /// Request/response correlation byte (RFC 2865 section 3 "Identifier").
     pub identifier: u8,
-    /// Total packet length in octets — header + attributes — as carried
+    /// Total packet length in octets - header + attributes - as carried
     /// on the wire. Guaranteed to satisfy `MIN_PACKET_LEN..=MAX_PACKET_LEN`.
     pub length: u16,
-    /// 16-byte Request/Response Authenticator (RFC 2865 §3).
+    /// 16-byte Request/Response Authenticator (RFC 2865 section 3).
     pub authenticator: [u8; 16],
 }
 
 /// Reasons a candidate packet failed header validation.
 ///
 /// Every variant corresponds to a "MUST silently discard" condition in
-/// RFC 2865 §3; callers typically log + drop without a reply.
+/// RFC 2865 section 3; callers typically log + drop without a reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
-    /// Fewer than [`MIN_PACKET_LEN`] bytes were received — no header
+    /// Fewer than [`MIN_PACKET_LEN`] bytes were received - no header
     /// could exist.
     TooShort {
         /// Number of bytes actually available.
@@ -188,18 +189,17 @@ impl fmt::Display for HeaderError {
 impl std::error::Error for HeaderError {}
 
 impl Header {
-    /// Parse the fixed header out of a candidate datagram.
+    /// Parses the fixed header from a candidate datagram.
     ///
-    /// Returns the parsed header *and* the attribute byte slice (the
-    /// payload between byte 20 and the wire length, with any trailing
-    /// padding already trimmed off — RFC 2865 §3 instructs us to
-    /// ignore octets past the length field).
+    /// Returns the parsed header and the attribute byte slice (bytes from
+    /// offset 20 through the declared wire length, with any trailing padding
+    /// trimmed per RFC 2865 section 3).
     ///
     /// # Errors
     ///
-    /// See [`HeaderError`]. The function is total over input: any
-    /// `bytes` slice either yields a header or a typed reason for
-    /// rejection. No panics, no allocation.
+    /// Returns a [`HeaderError`] if the slice is shorter than 20 bytes,
+    /// the wire length is outside `20..=4096`, or the wire length exceeds
+    /// the slice length.
     #[inline]
     #[allow(clippy::missing_panics_doc)] // cannot panic: slice is 16 bytes by construction
     pub fn parse(bytes: &[u8]) -> Result<(Header, &[u8]), HeaderError> {

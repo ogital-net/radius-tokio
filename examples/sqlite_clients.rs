@@ -8,7 +8,7 @@
 //!
 //! ## Why this example
 //!
-//! The library deliberately does not bundle a database integration —
+//! The library deliberately does not bundle a database integration -
 //! every deployment has its own schema, connection pooling, and
 //! freshness requirements. This file shows the recommended shape:
 //!
@@ -25,14 +25,14 @@
 //!    Set driver deadlines: cancelling an async lookup cannot interrupt
 //!    an already running blocking query.
 //!
-//! Plug the wrapped store into `Server::builder().clients(...)` —
+//! Plug the wrapped store into `Server::builder().clients(...)` -
 //! the rest of the pipeline doesn't know or care that there is a
 //! database behind the trait.
 //!
 //! ## What's intentionally omitted
 //!
 //! * Connection pooling. A real deployment should use a pool
-//!   (`r2d2_sqlite`, `deadpool`, …) instead of opening a single
+//!   (`r2d2_sqlite`, `deadpool`, ...) instead of opening a single
 //!   `Connection` behind a mutex.
 //! * Schema migrations. The `clients` table is created inline.
 //! * Authn / authz beyond the shared secret lookup.

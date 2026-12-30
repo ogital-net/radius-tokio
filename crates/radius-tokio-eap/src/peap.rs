@@ -2,7 +2,7 @@
 //! (`draft-josefsson-pppext-eap-tls-eap`, "PEAPv0").
 //!
 //! PEAP wraps an inner EAP method
-//! (see [`crate::inner::InnerEap`] — most commonly
+//! (see [`crate::inner::InnerEap`] - most commonly
 //! [`crate::mschapv2::MsChapV2Server`]) inside a
 //! server-authenticated TLS tunnel. Unlike EAP-TLS, the peer
 //! does **not** present a certificate; the inner method does the
@@ -13,7 +13,7 @@
 //! * EAP type is [`radius_tokio::eap::Type::PEAP`] (25) instead of
 //!   [`radius_tokio::eap::Type::TLS`] (13).
 //! * The [`radius_tokio::tls::TlsContext`] is built via
-//!   [`radius_tokio::tls::TlsContext::server_without_client_auth`] — no
+//!   [`radius_tokio::tls::TlsContext::server_without_client_auth`] - no
 //!   `CertificateRequest` is sent during the handshake.
 //! * After the TLS handshake completes, the server drives an
 //!   inner EAP conversation by encrypting inner EAP packets into
@@ -55,7 +55,7 @@ pub use crate::tls_tunnel::{DEFAULT_FRAME_MTU, EMSK_LEN, MSK_LEN};
 /// TLS exporter label for PEAP keying material on TLS 1.2.
 pub const LABEL_TLS12: &str = "client EAP encryption";
 /// TLS exporter label for PEAP keying material on TLS 1.3
-/// (RFC 9190 §2.3, used by hostap when PEAP negotiates over
+/// (RFC 9190 section 2.3, used by hostap when PEAP negotiates over
 /// TLS 1.3).
 pub const LABEL_TLS13: &str = "EXPORTER_EAP_TLS_Key_Material";
 
@@ -79,16 +79,16 @@ pub struct Peap<I: InnerEap> {
     /// terminates phase 2 uses `last + 1`.
     last_inner_peer_id: u8,
     /// Tracks the EAP id of the most recent inner request the
-    /// server sent. Used to synthesise a full EAP header when the
+    /// server sent. Used to synthesize a full EAP header when the
     /// peer replies in `PEAPv0` "compressed" form (type+data only,
-    /// no Code/Id/Length — `wpa_supplicant`'s default).
+    /// no Code/Id/Length - `wpa_supplicant`'s default).
     last_inner_request_id: u8,
     /// Set once the inner method has terminated. Once `Some`, the
     /// driver is just waiting for the peer's ACK of the inner
     /// `EAP-Success` / `EAP-Failure` before declaring outcome.
     inner_terminator: Option<InnerResult>,
     /// `PEAPv0` Result-TLV phase (RFC draft-josefsson-pppext-eap-tls-eap
-    /// §2.2 / hostap `eap_peap.c`): after the inner method reports
+    /// section 2.2 / hostap `eap_peap.c`): after the inner method reports
     /// Success/Failure we send an `EAP-Request/TLV` containing a
     /// `Result-TLV` and wait for the peer's matching response
     /// before announcing the outer outcome.
@@ -98,14 +98,13 @@ pub struct Peap<I: InnerEap> {
 }
 
 impl<I: InnerEap> Peap<I> {
-    /// Build a fresh state machine bound to `ctx` (which must be
-    /// constructed via [`TlsContext::server_without_client_auth`])
-    /// and `inner`.
+    /// Creates a fresh state machine bound to `ctx` (built via
+    /// [`TlsContext::server_without_client_auth`]) and `inner`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Tls`] if the per-session SSL handle cannot
-    /// be allocated.
+    /// Returns [`Error::Tls`] if the per-session SSL handle cannot be
+    /// allocated.
     pub fn new(ctx: &TlsContext, inner: I) -> Result<Self, Error> {
         Ok(Self {
             tunnel: TlsTunnel::new(ctx, DEFAULT_FRAME_MTU)?,
@@ -120,7 +119,7 @@ impl<I: InnerEap> Peap<I> {
         })
     }
 
-    /// Override the default outbound fragmentation budget.
+    /// Overrides the default outbound fragmentation budget.
     ///
     /// # Panics
     ///
@@ -131,7 +130,7 @@ impl<I: InnerEap> Peap<I> {
         self
     }
 
-    /// Borrow the underlying TLS connection.
+    /// Returns a reference to the underlying [`TlsConnection`].
     #[must_use]
     pub fn tls(&self) -> &TlsConnection {
         self.tunnel.tls()
@@ -149,8 +148,8 @@ impl<I: InnerEap> Peap<I> {
         // server-supplied EAP header for the special case of a
         // 5-byte `EAP-Request/Identity` (FreeRADIUS quirk) and
         // for TLV (type 33) packets. Every other inner message
-        // must be sent in *compressed* form — `Type|Data` only,
-        // with the supplicant prepending a freshly synthesised
+        // must be sent in *compressed* form - `Type|Data` only,
+        // with the supplicant prepending a freshly synthesized
         // EAP header. If we leave our header on, the supplicant
         // reinterprets bytes `[0..4]` as `Type|Data` and the
         // method dispatch ends up on `Type=1` (Identity) for
@@ -176,11 +175,11 @@ impl<I: InnerEap> Peap<I> {
     ///
     /// `PEAPv0` allows two inner-packet shapes:
     ///
-    /// 1. **Full EAP packet** — `Code|Id|Length|Type|Data`, byte
+    /// 1. **Full EAP packet** - `Code|Id|Length|Type|Data`, byte
     ///    layout identical to bare-wire EAP. Microsoft `PEAPv0`
     ///    implementations use this form.
-    /// 2. **Compressed EAP** — `Type|Data` only; the receiver
-    ///    synthesises `Code = 2 (Response)` and reuses the last
+    /// 2. **Compressed EAP** - `Type|Data` only; the receiver
+    ///    synthesizes `Code = 2 (Response)` and reuses the last
     ///    request's `Id`. This is `wpa_supplicant` /
     ///    `eapol_test`'s default for Phase 2 responses.
     ///
@@ -254,7 +253,7 @@ impl<I: InnerEap> EapMethod for Peap<I> {
 
     fn start<'a>(&'a mut self, _outer_attributes: &'a [u8]) -> crate::method::MethodFuture<'a> {
         Box::pin(async move {
-            // RFC 5216 §3.2 / PEAP §2.1: server-issued Start frame is
+            // RFC 5216 section 3.2 / PEAP section 2.1: server-issued Start frame is
             // a single Flags byte with S set.
             Ok(MethodOutcome::Continue(tls_tunnel::start_frame()))
         })
@@ -274,7 +273,7 @@ impl<I: InnerEap> EapMethod for Peap<I> {
                 self.tunnel.feed_tls(&tls_bytes)?;
                 let just_completed = self.tunnel.drive_handshake()?;
                 if just_completed && self.tunnel.tls().is_tls13() {
-                    // RFC 9190 §2.5: on TLS 1.3 the server emits a
+                    // RFC 9190 section 2.5: on TLS 1.3 the server emits a
                     // 0x00 commitment record. PEAP doesn't reference
                     // this directly, but libssl + hostap interop
                     // relies on it when TLS 1.3 is negotiated.
@@ -295,10 +294,10 @@ impl<I: InnerEap> EapMethod for Peap<I> {
             //
             //    CRITICAL: we MUST drain the handshake completion
             //    records before queueing the first inner
-            //    EAP-Request — `wpa_supplicant` rejects an inner
+            //    EAP-Request - `wpa_supplicant` rejects an inner
             //    `EAP-Request/Identity` that is piggy-backed in the
             //    same TLS flight as the server `Finished`
-            //    ("Application Data in Finished message" → exit 252).
+            //    ("Application Data in Finished message" -> exit 252).
             self.tunnel.refill_pending_tx()?;
             if self.tunnel.has_pending_tx() {
                 return Ok(MethodOutcome::Continue(
@@ -377,7 +376,7 @@ impl<I: InnerEap> EapMethod for Peap<I> {
             }
 
             // 8. Otherwise the peer is mid-fragmentation or just
-            //    ACKed an interim message — emit our own ACK.
+            //    ACKed an interim message - emit our own ACK.
             Ok(MethodOutcome::Continue(tls_tunnel::ack_frame()))
         })
     }
@@ -400,7 +399,7 @@ fn is_tlv_request(pkt: &[u8]) -> bool {
     pkt.len() >= 5 && pkt[0] == 0x01 && pkt[4] == 0x21
 }
 
-/// `PEAPv0` Result-TLV status code (draft §2.2).
+/// `PEAPv0` Result-TLV status code (draft section 2.2).
 #[derive(Clone, Copy)]
 #[repr(u16)]
 enum ResultTlvStatus {
@@ -408,7 +407,7 @@ enum ResultTlvStatus {
     Failure = 2,
 }
 
-/// True iff `pkt` is a full-EAP `Response/TLV` whose payload is
+/// Returns `true` if `pkt` is a full-EAP `Response/TLV` whose payload is
 /// a Result-TLV matching `id`. Does not enforce the result value
 /// (the peer always echoes our status).
 fn is_result_tlv_response(pkt: &[u8], id: u8) -> bool {
@@ -430,7 +429,7 @@ pub struct PeapFactory<F: InnerFactory> {
 }
 
 impl<F: InnerFactory> PeapFactory<F> {
-    /// Build a factory bound to `ctx` + `inner`. Uses
+    /// Creates a factory bound to `ctx` and `inner` using
     /// [`DEFAULT_FRAME_MTU`].
     #[must_use]
     pub fn new(ctx: Arc<TlsContext>, inner: Arc<F>) -> Self {
@@ -441,8 +440,8 @@ impl<F: InnerFactory> PeapFactory<F> {
         }
     }
 
-    /// Override the outbound fragmentation budget for every
-    /// session created by this factory.
+    /// Overrides the outbound fragmentation budget for every session created
+    /// by this factory.
     ///
     /// # Panics
     ///

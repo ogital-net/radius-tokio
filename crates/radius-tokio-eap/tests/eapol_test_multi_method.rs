@@ -1,12 +1,12 @@
 //! End-to-end check that a single [`MultiEapHandler`] can serve
-//! two different EAP methods to two different supplicants —
+//! two different EAP methods to two different supplicants -
 //! exercising both the "preferred type wins" path and the
 //! `EAP-Response/Nak` fallback path against the same listener.
 //!
 //! Routing table:
 //!
-//! * Preferred:  `PEAP` (type 25) — backed by `PeapFactory<MSCHAPv2>`
-//! * Alternate:  `MD5` (type 4)   — backed by `EapMd5Factory`
+//! * Preferred:  `PEAP` (type 25) - backed by `PeapFactory<MSCHAPv2>`
+//! * Alternate:  `MD5` (type 4)   - backed by `EapMd5Factory`
 //!
 //! We run `eapol_test` twice against the same in-process server:
 //!
@@ -121,7 +121,7 @@ async fn eapol_test_multi_method_peap_and_md5() {
         return;
     }
 
-    // ── EAP stack ────────────────────────────────────────────────
+    // -- EAP stack ------------------------------------------------
     let (chain_pem, key_pem, ca_pem) = build_pki();
     let tls_ctx =
         TlsContext::server_without_client_auth(&chain_pem, &key_pem).expect("build server tls ctx");
@@ -150,7 +150,7 @@ async fn eapol_test_multi_method_peap_and_md5() {
         .expect("router builds");
     let handler = MultiEapHandler::new(router);
 
-    // ── RADIUS plumbing ──────────────────────────────────────────
+    // -- RADIUS plumbing ------------------------------------------
     let client = Arc::new(Client::new(SHARED_SECRET.as_bytes()));
     let store = StaticClients::builder()
         .add(IpCidr::host(Ipv4Addr::LOCALHOST.into()), client)
@@ -172,7 +172,7 @@ async fn eapol_test_multi_method_peap_and_md5() {
 
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // ── Per-run scratch dir ──────────────────────────────────────
+    // -- Per-run scratch dir --------------------------------------
     let tmp_dir = {
         let mut p = std::env::temp_dir();
         p.push(format!("radius-tokio-multi-{}", std::process::id()));
@@ -204,7 +204,7 @@ async fn eapol_test_multi_method_peap_and_md5() {
     let md5_conf = tmp_dir.join("md5.conf");
     {
         let mut f = std::fs::File::create(&md5_conf).expect("write md5 conf");
-        // Supplicant only does MD5 — when the router opens with
+        // Supplicant only does MD5 - when the router opens with
         // PEAP, wpa_supplicant will Nak with [4].
         writeln!(
             f,
@@ -218,14 +218,14 @@ async fn eapol_test_multi_method_peap_and_md5() {
         .expect("write md5 conf");
     }
 
-    // ── Run 1: PEAP (preferred path, supplicant accepts) ─────────
+    // -- Run 1: PEAP (preferred path, supplicant accepts) ---------
     let peap_out = tokio::task::spawn_blocking(move || run_eapol_test(peap_conf, port, true))
         .await
         .expect("blocking task joined (peap)")
         .expect("eapol_test spawned (peap)");
     assert_eap_success("PEAP preferred path", &peap_out);
 
-    // ── Run 2: MD5 (Nak fallback path) ───────────────────────────
+    // -- Run 2: MD5 (Nak fallback path) ---------------------------
     let md5_out = tokio::task::spawn_blocking(move || run_eapol_test(md5_conf, port, false))
         .await
         .expect("blocking task joined (md5)")

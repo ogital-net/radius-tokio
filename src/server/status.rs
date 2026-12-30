@@ -5,7 +5,7 @@
 //! exchange: a single request whose only meaningful attribute is
 //! `Message-Authenticator` (and optionally `NAS-Identifier`), and a
 //! reply whose code depends on which port the request landed on
-//! (auth → `Access-Accept`, acct → `Accounting-Response`).
+//! (auth -> `Access-Accept`, acct -> `Accounting-Response`).
 //!
 //! The server pipeline short-circuits Status-Server *before* dispatch
 //! to the consumer's [`Handler`](super::Handler). Every production RADIUS server
@@ -14,12 +14,12 @@
 //! mercy of arbitrary handler latency, which defeats the purpose.
 //!
 //! Consumers that want to surface internal health in the reply
-//! (queue depth, build version, …) plug in a [`StatusResponder`]
+//! (queue depth, build version, ...) plug in a [`StatusResponder`]
 //! via [`StatusServerPolicy::Custom`].
 //!
 //! # Wire shape
 //!
-//! Per RFC 5997 §6, the reply carries a `Message-Authenticator`
+//! Per RFC 5997 section 6, the reply carries a `Message-Authenticator`
 //! and may optionally carry a `Reply-Message`. Our reply builder
 //! emits Message-Authenticator unconditionally (see
 //! [`Reply`]), so the helpers below only need to manage the
@@ -27,12 +27,12 @@
 //!
 //! # Security
 //!
-//! RFC 5997 §6 makes Message-Authenticator mandatory on
+//! RFC 5997 section 6 makes Message-Authenticator mandatory on
 //! Status-Server requests. The receive pipeline enforces this
-//! independently of [`crate::server::Client::require_message_authenticator`]
-//! — a Status-Server packet without a valid M-A is silently
-//! dropped, full stop. Outbound replies also carry
-//! Message-Authenticator unconditionally via [`Reply`].
+//! independently of [`crate::server::Client::require_message_authenticator`]:
+//! a Status-Server packet without a valid M-A is silently dropped,
+//! full stop. Outbound replies also carry Message-Authenticator
+//! unconditionally via [`Reply`].
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -49,7 +49,7 @@ use super::role::ListenerRole;
 pub enum StatusTransport {
     /// Plain UDP (RFC 2865 / RFC 5997).
     Udp,
-    /// `RadSec` (RFC 6614 §2.6).
+    /// `RadSec` (RFC 6614 section 2.6).
     Radsec,
 }
 
@@ -63,7 +63,7 @@ pub enum StatusTransport {
 pub enum StatusServerPolicy {
     /// Built-in responder is off. Status-Server packets that pass
     /// authenticator + Message-Authenticator validation are
-    /// silently discarded (RFC 5997 §3 explicitly permits a server
+    /// silently discarded (RFC 5997 section 3 explicitly permits a server
     /// to decline support).
     Disabled,
     /// Built-in responder replies with the listener's role-derived
@@ -79,7 +79,7 @@ pub enum StatusServerPolicy {
     /// Built-in responder is bypassed and validated Status-Server
     /// probes (from clients with [`Client::status_server_enabled`]
     /// set to `true`) are dispatched to the consumer's
-    /// [`Handler`](super::Handler) — for example, a
+    /// [`Handler`](super::Handler) - for example, a
     /// [`CodeRouterBuilder::status_server`](super::CodeRouterBuilder::status_server)
     /// slot.
     ForwardToHandler,
@@ -101,7 +101,7 @@ impl std::fmt::Debug for StatusServerPolicy {
 pub enum StatusAction {
     /// Send the (possibly mutated) reply.
     Send,
-    /// Drop the request silently — no reply on the wire.
+    /// Drop the request silently - no reply on the wire.
     Drop,
 }
 
@@ -116,7 +116,7 @@ pub struct StatusContext<'a> {
     pub role: ListenerRole,
     /// Transport the probe arrived on.
     pub transport: StatusTransport,
-    /// Identifier byte of the probe — already echoed in `reply`.
+    /// Identifier byte of the probe - already echoed in `reply`.
     pub identifier: u8,
 }
 
@@ -125,29 +125,25 @@ pub struct StatusContext<'a> {
 ///
 /// The default reply (correct code, echoed identifier,
 /// Message-Authenticator placeholder) has already been built; the
-/// callback may append additional attributes — most commonly a
-/// short status string in `Reply-Message` (attribute 18) — or
+/// callback may append additional attributes - most commonly a
+/// short status string in `Reply-Message` (attribute 18) - or
 /// return [`StatusAction::Drop`] to suppress the reply entirely.
 ///
 /// Implementations must be cheap and synchronous. Status-Server is
 /// a keepalive: a slow responder defeats its own purpose.
 pub trait StatusResponder: Send + Sync + 'static {
-    /// Decide whether to send the reply, and optionally mutate it.
+    /// Decides whether to send the reply and optionally mutates it.
     fn respond(&self, ctx: StatusContext<'_>, reply: &mut Reply) -> StatusAction;
 }
 
-/// Append a `Reply-Message` (RFC 2865 §5.18) to `reply`. Returns
-/// [`StatusAction::Drop`] if the message would exceed the per-attribute
-/// length limit (253 bytes), so a misconfigured caller can't accidentally
-/// produce an unsendable reply.
+/// Appends a `Reply-Message` (RFC 2865 section 5.18) attribute to `reply`.
 ///
-/// Convenience for [`StatusResponder`] implementations.
+/// Convenience helper for [`StatusResponder`] implementations.
 ///
 /// # Errors
 ///
-/// Returns the underlying [`crate::codec::CodecError`] if `reply`
-/// is already at the protocol's 4 KiB ceiling, which is not
-/// reachable for a Status-Server reply in practice.
+/// Returns [`crate::codec::CodecError`] when the message exceeds the
+/// per-attribute value limit or the reply would exceed the 4 KiB packet limit.
 pub fn append_reply_message(
     reply: &mut Reply,
     message: &[u8],
@@ -268,7 +264,7 @@ mod tests {
 
     #[test]
     fn sealed_reply_carries_valid_message_authenticator() {
-        // RFC 5997 §6: Message-Authenticator MUST be present and
+        // RFC 5997 section 6: Message-Authenticator MUST be present and
         // valid in the reply. The codec installs it automatically;
         // round-trip the verifier to confirm.
         let secret = b"shh";

@@ -43,11 +43,11 @@ use crate::tls::TlsContext;
 ///   exceeds the path MTU (common with EAP-Message payloads) is
 ///   then dropped with an ICMP "fragmentation needed" instead of
 ///   being IP-fragmented end-to-end. RADIUS frames are bounded at
-///   4096 octets (RFC 2865 §3) and fragmentation is the expected
+///   4096 octets (RFC 2865 section 3) and fragmentation is the expected
 ///   recovery path; PMTUD just turns transient MTU mismatches
 ///   into hard delivery failures.
 /// * **IPv6: set `IPV6_V6ONLY`.** The dual-stack default for a
-///   wildcard IPv6 bind is platform-dependent (Linux honours the
+///   wildcard IPv6 bind is platform-dependent (Linux honors the
 ///   `net.ipv6.bindv6only` sysctl, BSD/Windows default to
 ///   v6-only, macOS varies). Forcing it on means
 ///   `listen_udp(v4_addr).listen_udp(v6_addr)` is two clean
@@ -55,7 +55,7 @@ use crate::tls::TlsContext;
 ///   `::ffff:0.0.0.0/96` reception on the IPv6 socket.
 ///
 /// All other knobs (`SO_RCVBUF`, `SO_BINDTODEVICE`,
-/// `SO_REUSEPORT`, …) stay at kernel defaults; we'll add explicit
+/// `SO_REUSEPORT`, ...) stay at kernel defaults; we'll add explicit
 /// builder hooks if and when consumers ask for them.
 fn bind_udp(addr: SocketAddr) -> io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
@@ -84,9 +84,9 @@ fn bind_udp(addr: SocketAddr) -> io::Result<UdpSocket> {
 }
 
 /// Disable Path MTU Discovery / clear the DF bit on outgoing IPv4
-/// datagrams. Mirrors FreeRADIUS's behaviour in `listen_bind`
+/// datagrams. Mirrors FreeRADIUS's behavior in `listen_bind`
 /// (`src/main/listen.c`). Best-effort: any failure is logged via
-/// `tracing` (when enabled) and otherwise silently ignored — the
+/// `tracing` (when enabled) and otherwise silently ignored - the
 /// listener still functions, just with the kernel's PMTUD policy.
 #[cfg(unix)]
 #[allow(unused_variables)]
@@ -167,7 +167,7 @@ fn set_v4_dontfrag(_sock: &socket2::Socket) {
 /// Cloneable handle to request a graceful shutdown of a running
 /// [`Server`].
 ///
-/// Dropping every clone does *not* trigger shutdown — the server is
+/// Dropping every clone does *not* trigger shutdown - the server is
 /// owned by whoever called [`Server::run`]; callers who want
 /// drop-to-shutdown semantics can wrap it in their own RAII type.
 #[derive(Debug, Clone)]
@@ -176,7 +176,7 @@ pub struct ShutdownHandle {
 }
 
 impl ShutdownHandle {
-    /// Signal every listener task to drain and exit. Idempotent.
+    /// Signals every listener task to drain and exit. Idempotent.
     pub fn shutdown(&self) {
         // Ignored error means there are no receivers left, which
         // implies the server has already returned.
@@ -201,8 +201,8 @@ impl std::fmt::Debug for RadSecRevoker {
 
 #[cfg(feature = "radsec")]
 impl RadSecRevoker {
-    /// Tear down every active `RadSec` connection bound to
-    /// `client_id`. Returns the number of connections signalled.
+    /// Tears down every active `RadSec` connection bound to `client_id` and
+    /// returns the number of connections signaled.
     #[must_use]
     pub fn revoke(&self, client_id: super::client::ClientId) -> usize {
         self.connections.close_for(client_id)
@@ -231,14 +231,14 @@ pub struct Server<S, H> {
 }
 
 impl<S: ClientStore, H: Handler> Server<S, H> {
-    /// Begin assembling a server.
+    /// Creates a new [`ServerBuilder`].
     #[must_use]
     pub fn builder() -> ServerBuilder<S, H> {
         ServerBuilder::default()
     }
 
-    /// Cloneable handle for requesting shutdown from outside the
-    /// task driving [`run`](Self::run).
+    /// Returns a cloneable [`ShutdownHandle`] for requesting graceful
+    /// shutdown from outside the task driving [`run`](Self::run).
     #[must_use]
     pub fn shutdown_handle(&self) -> ShutdownHandle {
         ShutdownHandle {
@@ -246,27 +246,20 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
         }
     }
 
-    /// Tear down every active `RadSec` connection currently bound
-    /// to `client_id`. UDP traffic is unaffected (the dedup cache
-    /// will simply expire its entries on its normal schedule).
+    /// Tears down every active `RadSec` connection bound to `client_id` and
+    /// returns the number of connections signaled.
     ///
-    /// Use this hook when revoking a client at runtime — without
-    /// it, an already-established TLS session would continue to
-    /// authenticate as the old client until the peer disconnects.
-    /// Returns the number of connections that were signalled.
-    ///
-    /// Idempotent: connections that have already exited are simply
-    /// skipped.
+    /// UDP traffic is unaffected. Call this when revoking a client at runtime
+    /// so established TLS sessions do not continue authenticating under the
+    /// old record. Idempotent.
     #[cfg(feature = "radsec")]
     #[must_use]
     pub fn close_connections_for(&self, client_id: super::client::ClientId) -> usize {
         self.connections.close_for(client_id)
     }
 
-    /// Cloneable handle for revoking active `RadSec` connections
-    /// from outside the task driving [`run`](Self::run). Pairs
-    /// with [`shutdown_handle`](Self::shutdown_handle) for
-    /// out-of-band server control.
+    /// Returns a cloneable [`RadSecRevoker`] for revoking active `RadSec`
+    /// connections from outside the task driving [`run`](Self::run).
     #[cfg(feature = "radsec")]
     #[must_use]
     pub fn radsec_revoker(&self) -> RadSecRevoker {
@@ -275,15 +268,15 @@ impl<S: ClientStore, H: Handler> Server<S, H> {
         }
     }
 
-    /// Bind every configured address and drive the accept loops
-    /// until either an unrecoverable I/O error occurs or the
-    /// [`ShutdownHandle`] flips.
+    /// Binds every configured address and drives the accept loops until an
+    /// unrecoverable I/O error occurs or [`ShutdownHandle::shutdown`] is
+    /// called.
     ///
     /// # Errors
     ///
-    /// Returns the first I/O error encountered while binding any
-    /// listener, or any error propagated from a listener task. On
-    /// shutdown, returns `Ok(())`.
+    /// Returns the first I/O error encountered while binding any listener,
+    /// or any error propagated from a listener task. Returns `Ok(())` on
+    /// graceful shutdown.
     pub async fn run(self) -> io::Result<()> {
         #[cfg(feature = "radsec")]
         let no_listeners = self.udp_binds.is_empty() && self.radsec_binds.is_empty();
@@ -425,68 +418,52 @@ impl<S, H> Default for ServerBuilder<S, H> {
 }
 
 impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
-    /// Set the client store (required).
+    /// Sets the client store (required).
     #[must_use]
     pub fn clients(mut self, store: S) -> Self {
         self.store = Some(Arc::new(store));
         self
     }
 
-    /// Set the request handler (required).
+    /// Sets the request handler (required).
     #[must_use]
     pub fn handler(mut self, handler: H) -> Self {
         self.handler = Some(Arc::new(handler));
         self
     }
 
-    /// Add a UDP listen address. May be called multiple times for
-    /// auth + accounting, dual-stack, etc.
+    /// Adds a UDP listen address with [`ListenerRole::Auth`].
     ///
-    /// Defaults to [`ListenerRole::Auth`]. Use
-    /// [`Self::listen_udp_with`] to bind an accounting listener
-    /// (which determines the reply code for inbound
-    /// Status-Server probes per RFC 5997).
+    /// May be called multiple times. Use [`Self::listen_udp_with`] to specify
+    /// a different role (for example [`ListenerRole::Acct`]).
     #[must_use]
     pub fn listen_udp(mut self, addr: SocketAddr) -> Self {
         self.udp_binds.push((addr, ListenerRole::Auth));
         self
     }
 
-    /// Add a UDP listen address with an explicit listener role.
+    /// Adds a UDP listen address with an explicit [`ListenerRole`].
     ///
-    /// The role determines the reply code emitted by the built-in
-    /// Status-Server (RFC 5997) responder — `Access-Accept` for
-    /// [`ListenerRole::Auth`], `Accounting-Response` for
-    /// [`ListenerRole::Acct`].
+    /// The role filters accepted request codes and determines the reply code
+    /// emitted by the built-in `Status-Server` (RFC 5997) responder.
     #[must_use]
     pub fn listen_udp_with(mut self, addr: SocketAddr, role: ListenerRole) -> Self {
         self.udp_binds.push((addr, role));
         self
     }
 
-    /// Add a `RadSec` (RFC 6614) TCP listen address with the
-    /// per-listener [`TlsContext`] used to terminate mTLS for every
-    /// connection accepted on that address.
+    /// Adds a `RadSec` (RFC 6614) TCP listen address with [`ListenerRole::Any`]
+    /// and the per-listener [`TlsContext`] used to terminate mTLS.
     ///
-    /// The pipeline is the same for every listener:
+    /// For each accepted connection:
     ///
-    /// 1. After `accept()`, the source address is passed to
-    ///    [`ClientStore::admit_radsec`] — a cheap pre-handshake
-    ///    `DoS` gate. Default `false` (deny all): consumers must
-    ///    override this method (typically with a CIDR allow-list
-    ///    or per-IP rate limit) before any peer can connect.
-    ///    [`StaticClients`] provides an override that admits any
-    ///    source IP matching a configured CIDR entry.
-    /// 2. mTLS handshake against the listener-wide trust store from
-    ///    [`TlsContext::server`].
-    /// 3. The peer's leaf certificate (and source address) is
-    ///    passed to [`ClientStore::lookup_radsec_by_cert`] for
-    ///    final authorization. Returning `None` tears the
-    ///    connection down.
+    /// 1. [`ClientStore::admit_radsec`] performs pre-handshake admission
+    ///    (defaults to `false`; override or use [`StaticClients`]).
+    /// 2. The mTLS handshake runs against the trust store in `tls`.
+    /// 3. [`ClientStore::lookup_radsec_by_cert`] performs post-handshake
+    ///    authorization. Returning `None` closes the connection.
     ///
-    /// May be called multiple times to bind several addresses
-    /// (dual-stack, multiple ports). Only available with the
-    /// `radsec` cargo feature.
+    /// Only available with the `radsec` Cargo feature.
     ///
     /// [`ClientStore::admit_radsec`]:
     ///     super::store::ClientStore::admit_radsec
@@ -500,9 +477,9 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
-    /// Like [`Self::listen_radsec`] but with an explicit listener
-    /// role for the built-in Status-Server (RFC 5997 / RFC 6614
-    /// §2.6) responder.
+    /// Adds a `RadSec` TCP listen address with an explicit [`ListenerRole`].
+    ///
+    /// See [`Self::listen_radsec`] for connection-handling details.
     #[cfg(feature = "radsec")]
     #[must_use]
     pub fn listen_radsec_with(
@@ -515,46 +492,50 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
-    /// Override the server-wide Status-Server (RFC 5997) policy.
-    /// Defaults to [`StatusServerPolicy::Enabled`] — every
-    /// listener answers probes with the role-derived reply code.
+    /// Sets the server-wide `Status-Server` (RFC 5997) policy.
+    ///
+    /// Defaults to [`StatusServerPolicy::Enabled`].
     #[must_use]
     pub fn status_server_policy(mut self, policy: StatusServerPolicy) -> Self {
         self.status_policy = policy;
         self
     }
 
-    /// Override the dedup / retransmit cache TTL. Default is 30s.
+    /// Sets the deduplication and retransmit cache TTL (default `30s`).
     #[must_use]
     pub fn dedup_ttl(mut self, ttl: Duration) -> Self {
         self.dedup_ttl = ttl;
         self
     }
 
-    /// Budget per listener for cached replies and reservations (default 64 MiB).
-    /// Each new request reserves 4096 bytes plus a 320-byte metadata allowance
-    /// before dispatch. Only the sealed length plus the allowance is retained.
-    /// This is an accounting budget, not an allocator or process RSS limit.
-    /// When full, new requests are dropped; existing replies can still replay.
+    /// Sets the per-listener byte budget for cached replies and in-flight
+    /// reservations (default `64 MiB`).
+    ///
+    /// Each new request reserves 4096 bytes plus a 320-byte metadata
+    /// allowance before dispatch, then retains only the sealed length plus
+    /// metadata. When full, new requests are dropped while cached replies
+    /// continue to replay.
     #[must_use]
     pub fn dedup_cache_bytes(mut self, bytes: usize) -> Self {
         self.dedup_cache_bytes = bytes;
         self
     }
 
-    /// Limit unresolved UDP datagrams per listener (default `32`). Size
-    /// this for the backend pool, allowing for other listeners and handlers.
-    /// Lookups include single-flight waiters. Excess misses are dropped;
-    /// immediate answers from [`ClientStore::lookup_udp_now`] bypass the cap.
-    /// Pending lookups are cancelled on shutdown. Set query deadlines in
-    /// the store or database driver.
+    /// Sets the limit on concurrent unresolved UDP client lookups per
+    /// listener (default `32`).
+    ///
+    /// Excess misses are dropped; immediate answers from
+    /// [`ClientStore::lookup_udp_now`] bypass the cap. Pending lookups are
+    /// cancelled on shutdown.
     #[must_use]
     pub fn max_pending_udp_lookups(mut self, limit: usize) -> Self {
         self.max_pending_udp_lookups = limit;
         self
     }
 
-    /// Cap admitted UDP packet tasks per listener (default `1024`).
+    /// Sets the cap on concurrent admitted UDP packet tasks per listener
+    /// (default `1024`).
+    ///
     /// Excess admitted datagrams are dropped without spawning a handler.
     #[must_use]
     pub fn max_in_flight_udp(mut self, max_in_flight: usize) -> Self {
@@ -562,9 +543,11 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
-    /// Bound admitted frames per `RadSec` connection, from 1 to 256
-    /// (default `8`). Reads pause when full. Replies may arrive out of
-    /// order; choose `1` for strictly sequential handler execution.
+    /// Sets the cap on concurrent in-flight frames per `RadSec` connection,
+    /// from `1` to `256` (default `8`).
+    ///
+    /// Reads pause when full. Replies may arrive out of order; pass `1` for
+    /// strictly sequential handler execution.
     #[cfg(feature = "radsec")]
     #[must_use]
     pub fn max_in_flight_radsec_per_connection(mut self, limit: usize) -> Self {
@@ -572,13 +555,13 @@ impl<S: ClientStore, H: Handler> ServerBuilder<S, H> {
         self
     }
 
-    /// Finalise the builder.
+    /// Builds the [`Server`].
     ///
     /// # Errors
     ///
-    /// Returns [`io::ErrorKind::InvalidInput`] if either the client
-    /// store or the handler was not set, a concurrency limit is invalid, or the
-    /// enabled reply cache cannot accommodate one maximum-sized reply.
+    /// Returns [`io::ErrorKind::InvalidInput`] if the client store or handler
+    /// was not set, a concurrency limit is invalid, or the enabled reply
+    /// cache cannot accommodate one maximum-sized reply.
     pub fn build(self) -> io::Result<Server<S, H>> {
         let store = self
             .store

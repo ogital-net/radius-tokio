@@ -7,12 +7,12 @@
 //! `auth::mschap::v2_authenticator_response`, but the state machine
 //! that wires them together is the consumer's responsibility. This
 //! test doubles as a worked example of that shape and as an external
-//! check that the codec handles the full Access-Request →
-//! Access-Challenge → … → Access-Accept flow correctly:
+//! check that the codec handles the full Access-Request ->
+//! Access-Challenge -> ... -> Access-Accept flow correctly:
 //!
-//! * `State` (RFC 2865 §5.24) is round-tripped on the
+//! * `State` (RFC 2865 section 5.24) is round-tripped on the
 //!   Access-Challenge / Access-Request exchange.
-//! * `EAP-Message` (RFC 3579 §3.1) is encoded, transported, and
+//! * `EAP-Message` (RFC 3579 section 3.1) is encoded, transported, and
 //!   accepted by a third-party verifier.
 //! * Every reply carries a correctly-keyed `Message-Authenticator`,
 //!   which `eapol_test` validates per RFC 3579 / RFC 9716.
@@ -42,7 +42,7 @@ use radius_tokio::Code;
 mod common;
 use common::{nanos_now, IDENTITY, PASSWORD, SHARED_SECRET};
 
-// MSCHAPv2 opcodes (RFC 2759 §6 + draft-kamath-pppext-eap-mschapv2).
+// MSCHAPv2 opcodes (RFC 2759 section 6 + draft-kamath-pppext-eap-mschapv2).
 const MS_OP_CHALLENGE: u8 = 1;
 const MS_OP_RESPONSE: u8 = 2;
 const MS_OP_SUCCESS: u8 = 3;
@@ -128,7 +128,7 @@ impl EapMschapV2Handler {
         let state_attr = request.state();
 
         match (eap_pkt.code(), eap_pkt.typ()) {
-            // ── Round 1: EAP-Response/Identity ───────────────────────────
+            // -- Round 1: EAP-Response/Identity ---------------------------
             (eap::Code::RESPONSE, Some(eap::Type::IDENTITY)) => {
                 if state_attr.is_some() {
                     // Identity should be the first message; bail.
@@ -157,9 +157,9 @@ impl EapMschapV2Handler {
                 HandlerResult::Reply(reply)
             }
 
-            // ── Round 2 or 3: EAP-Response/MSCHAPv2 ─────────────────────
+            // -- Round 2 or 3: EAP-Response/MSCHAPv2 ---------------------
             (eap::Code::RESPONSE, Some(eap::Type::MSCHAPV2)) => {
-                // Type-Data layout (RFC 2759 §6 + draft):
+                // Type-Data layout (RFC 2759 section 6 + draft):
                 //   opcode(1) || mschap-id(1) || ms-length(2) || body(*)
                 // Peer acks (Success/Failure) carry only the bare
                 // opcode byte and omit the rest.
@@ -200,7 +200,7 @@ impl EapMschapV2Handler {
                             MsChapSecret::Cleartext(PASSWORD),
                         );
                         if expected != resp.nt_response {
-                            // Bad password — reject. The test path
+                            // Bad password - reject. The test path
                             // doesn't exercise this branch but the
                             // library API is the same.
                             let mut reply = request.reply(Code::ACCESS_REJECT);
@@ -219,8 +219,8 @@ impl EapMschapV2Handler {
                         );
 
                         // Update session: now waiting for the peer's
-                        // Success ack. State value is reused — we
-                        // could rotate it but RFC 5080 §2.1.1 only
+                        // Success ack. State value is reused - we
+                        // could rotate it but RFC 5080 section 2.1.1 only
                         // requires uniqueness across active
                         // conversations.
                         {
@@ -248,7 +248,7 @@ impl EapMschapV2Handler {
 
                         let mut reply = request.reply(Code::ACCESS_ACCEPT);
                         // Echo the User-Name back; some NAS gear
-                        // expects it on Access-Accept (RFC 2865 §5.1).
+                        // expects it on Access-Accept (RFC 2865 section 5.1).
                         if let Some(name) = request.user_name() {
                             let _ = reply.add_attribute(1, name);
                         }
@@ -274,7 +274,7 @@ impl Handler for EapMschapV2Handler {
     }
 }
 
-// ── MSCHAPv2 codec helpers ───────────────────────────────────────────────
+// -- MSCHAPv2 codec helpers -----------------------------------------------
 
 struct MsChapResponseFields {
     peer_challenge: [u8; 16],
@@ -301,7 +301,7 @@ fn parse_mschap_response(body: &[u8]) -> Option<MsChapResponseFields> {
 }
 
 fn build_mschap_challenge(eap_id: u8, mschap_id: u8, challenge: &[u8; 16], name: &[u8]) -> Vec<u8> {
-    // MSCHAPv2 Challenge inner layout (RFC 2759 §6 + draft):
+    // MSCHAPv2 Challenge inner layout (RFC 2759 section 6 + draft):
     //   opcode(1) || mschap-id(1) || ms-length(2) || value-size(1)=16
     //     || challenge(16) || name(*)
     let ms_len = 4 + 1 + 16 + name.len();
@@ -336,7 +336,7 @@ fn build_mschap_success_request(eap_id: u8, mschap_id: u8, auth_resp: &[u8; 42])
     out
 }
 
-// ── Test harness ─────────────────────────────────────────────────────────
+// -- Test harness ---------------------------------------------------------
 
 fn eapol_test_available() -> bool {
     // `eapol_test -v` exits non-zero on this build but prints version
@@ -383,7 +383,7 @@ async fn eapol_test_mschapv2_succeeds() {
     let port = bind_addr.port();
     let result = tokio::task::spawn_blocking(move || -> std::io::Result<std::process::Output> {
         // eapol_test reads its supplicant config from a file; pipe
-        // one in via /proc/self/fd-style stdin → tempfile, but
+        // one in via /proc/self/fd-style stdin -> tempfile, but
         // simpler: write a temp file alongside the test.
         let mut conf_path = std::env::temp_dir();
         conf_path.push(format!("eapol_test_mschapv2_{}.conf", std::process::id()));
@@ -407,7 +407,7 @@ async fn eapol_test_mschapv2_succeeds() {
             // -c: supplicant config
             // -a: AS IP, -p: AS port, -s: shared secret
             // -n: don't expect MPPE keys (we don't ship them)
-            // -t 5: short timeout — the conversation is local
+            // -t 5: short timeout - the conversation is local
             // -r 0: don't re-authenticate
             .args([
                 "-c",
@@ -446,9 +446,7 @@ async fn eapol_test_mschapv2_succeeds() {
         "eapol_test exited with {:?}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
         result.status.code(),
     );
-    // eapol_test prints "SUCCESS" (and "EAP authentication completed
-    // successfully") on a happy run. Either marker is enough — match
-    // both spellings the program has used historically.
+    // Accept the two success messages emitted by eapol_test versions.
     let success_line =
         stdout.contains("SUCCESS") || stdout.contains("EAP authentication completed successfully");
     assert!(

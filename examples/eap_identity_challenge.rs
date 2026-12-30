@@ -1,5 +1,5 @@
-//! Example: EAP-MD5-Challenge over RADIUS — the smallest end-to-end
-//! `Access-Request` → `Access-Challenge` → `Access-Request` →
+//! Example: EAP-MD5-Challenge over RADIUS - the smallest end-to-end
+//! `Access-Request` -> `Access-Challenge` -> `Access-Request` ->
 //! `Access-Accept` flow that exercises every EAP-over-RADIUS
 //! primitive the library ships (`EAP-Message` reassembly +
 //! fragmentation, `State` round-trip, typed `eap::Packet` view,
@@ -29,8 +29,8 @@
 //!
 //! Method-specific bytes (the MD5 `Value-Size || Value` blob in
 //! `Type-Data`) stay in the consumer. Everything that's RFC 3748 /
-//! RFC 3579 framing — EAP header, `EAP-Message` 253-byte
-//! fragmentation, `State` echo — is one library call. The
+//! RFC 3579 framing - EAP header, `EAP-Message` 253-byte
+//! fragmentation, `State` echo - is one library call. The
 //! sister integration test [`tests/eapol_test_md5.rs`] runs the
 //! same shape end-to-end against `eapol_test`.
 //!
@@ -70,7 +70,7 @@ type Session = (u8, [u8; 16]);
 /// EAP-MD5 handler with an in-memory session map keyed by the
 /// 16-byte `State` value the server hands out on its first
 /// `Access-Challenge`. A real deployment plugs whatever session
-/// store it already maintains in here — the library makes no
+/// store it already maintains in here - the library makes no
 /// assumption about the shape.
 struct EapMd5 {
     sessions: Mutex<HashMap<[u8; 16], Session>>,
@@ -103,7 +103,7 @@ impl Handler for EapMd5 {
             return std::future::ready(HandlerResult::Drop);
         };
         std::future::ready(match (eap_pkt.code(), eap_pkt.typ(), request.state()) {
-            // Round 1: Response/Identity → Challenge.
+            // Round 1: Response/Identity -> Challenge.
             (eap::Code::RESPONSE, Some(eap::Type::IDENTITY), None) => {
                 let state = self.token(1);
                 let challenge = self.token(2);
@@ -122,7 +122,7 @@ impl Handler for EapMd5 {
                 reply.add_eap_message(&eap_req).expect("fragments fit");
                 HandlerResult::Reply(reply)
             }
-            // Round 2: Response/MD5-Challenge → Accept or Reject.
+            // Round 2: Response/MD5-Challenge -> Accept or Reject.
             (eap::Code::RESPONSE, Some(eap::Type::MD5_CHALLENGE), Some(state)) => {
                 let Ok(key): Result<[u8; 16], _> = state.try_into() else {
                     return std::future::ready(HandlerResult::Drop);
@@ -142,7 +142,7 @@ impl Handler for EapMd5 {
                         // `name` is `&[u8]` (the wire stays bytes), so
                         // we go through the raw `add_attribute` API but
                         // still use the generated `attrs::USER_NAME`
-                        // const for the type code — no `1` magic
+                        // const for the type code - no `1` magic
                         // number in sight.
                         reply
                             .add_attribute(attrs::USER_NAME.code, name)
@@ -183,7 +183,7 @@ async fn main() -> std::io::Result<()> {
         .listen_udp("127.0.0.1:1812".parse().unwrap())
         .build()?;
 
-    println!("eap-md5 listener on 127.0.0.1:1812 — drive it with:");
+    println!("eap-md5 listener on 127.0.0.1:1812 - drive it with:");
     println!("  eapol_test -c /tmp/md5.conf -a 127.0.0.1 -p 1812 -s shared-secret -n -t 5 -r 0");
     server.run().await
 }

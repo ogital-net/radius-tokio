@@ -18,7 +18,7 @@ RADIUS exchange and hands an `&Request` to a `Handler`. It will not
 grow a proxy mode (rewrite `Proxy-State`, pick an upstream from a
 realm-keyed home-server pool, forward and stitch the reply,
 fail-over across pool members). Operators who need a proxy reach for
-`radsecproxy` or FreeRADIUS in `proxy.conf` mode — both purpose-built
+`radsecproxy` or FreeRADIUS in `proxy.conf` mode - both purpose-built
 for that role.
 
 Consumers can still build a forwarder on top of `CoaOriginator`-style
@@ -28,7 +28,7 @@ client exchanges does not add proxy routing or automatic upstream pools.
 
 ### RADIUS/TCP plain (RFC 6613)
 
-Plain RADIUS over TCP without TLS. RFC 6613 §2.6.4 itself warns
+Plain RADIUS over TCP without TLS. RFC 6613 section 2.6.4 itself warns
 "this transport SHOULD NOT be used for production deployments";
 RFC 6614 (RADIUS/TLS) and the planned RFC 7360 RADIUS/DTLS support
 cover every operational case where TCP framing matters, with the
@@ -36,7 +36,7 @@ secrecy and authentication TCP-alone is missing.
 
 ### Status-Client (code 13, RFC 5997)
 
-RFC 5997 §4 explicitly says "this document does not define a
+RFC 5997 section 4 explicitly says "this document does not define a
 Status-Client packet" and notes there is no widely deployed use
 case. Status-Server (code 12) is fully supported and covers the
 operational need.
@@ -65,7 +65,7 @@ file/SQL/etcd/Consul backend it already uses.
 
 Metrics are emitted via `tracing` and the `metrics` crate facade;
 consumers wire their own exporter (Prometheus, OpenTelemetry,
-statsd, …). Health is covered at the protocol level by Status-Server
+statsd, ...). Health is covered at the protocol level by Status-Server
 (RFC 5997). Bolting an HTTP listener into a UDP/TLS library is
 scope creep that every consumer would then have to disable.
 
@@ -74,7 +74,7 @@ scope creep that every consumer would then have to disable.
 No bundled SQL schema, LDAP client, file-backed user store, or
 password-policy engine. Authentication decisions live in the
 consumer's `Handler::handle`; that's the entire point of the trait.
-The `sqlite_clients` example demonstrates plugging *a* store in —
+The `sqlite_clients` example demonstrates plugging *a* store in -
 it is illustrative, not a feature surface.
 
 ### Multi-method policy language
@@ -92,4 +92,4 @@ Already a non-goal in `crates/radius-tokio-eap/src/lib.rs`. The
 companion `radius-tokio-eap` crate implements only the
 *authenticator* (AAA-server) half of each EAP method. Peer-side
 state machines, EAPOL framing, and 802.1X supplicant logic belong
-in `wpa_supplicant` / `hostapd` / vendor 802.1X stacks — not here.
+in `wpa_supplicant` / `hostapd` / vendor 802.1X stacks - not here.

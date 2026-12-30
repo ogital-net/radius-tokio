@@ -8,7 +8,7 @@
 //!
 //! The crypto module itself is crate-private, so these benches go
 //! through `codec::message_authenticator::compute` and
-//! `codec::authenticator::*` — the same entry points the runtime uses.
+//! `codec::authenticator::*` - the same entry points the runtime uses.
 
 #![allow(missing_docs)]
 

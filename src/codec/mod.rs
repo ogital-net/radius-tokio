@@ -2,54 +2,51 @@
 //!
 //! # Module layout
 //!
-//! * [`header`] — fixed 20-byte header parser (RFC 2865 §3).
-//! * [`attributes`] — zero-copy iterator over the TLV attribute list
-//!   (RFC 2865 §5).
-//! * [`typed`] — wire-type markers + typed handles produced by the
+//! * [`header`] - fixed 20-byte header parser (RFC 2865 section 3).
+//! * [`attributes`] - zero-copy iterator over the TLV attribute list
+//!   (RFC 2865 section 5).
+//! * [`typed`] - wire-type markers + typed handles produced by the
 //!   dictionary codegen.
-//! * [`authenticator`] — Request / Response Authenticator computation
-//!   and verification (RFC 2865 §3, RFC 2866 §3).
-//! * [`message_authenticator`] — Message-Authenticator (attribute 80)
+//! * [`authenticator`] - Request / Response Authenticator computation
+//!   and verification (RFC 2865 section 3, RFC 2866 section 3).
+//! * [`message_authenticator`] - Message-Authenticator (attribute 80)
 //!   helpers, including the *secure-default* policy described below.
-//! * [`eap`] — `EAP-Message` (attribute 79) reassembly view (RFC 3579
-//!   §3.1) plus a typed EAP packet-header view (RFC 3748 §4).
-//! * [`encode`] — high-level reply builder that wires the pieces above
+//! * [`eap`] - `EAP-Message` (attribute 79) reassembly view (RFC 3579
+//!   section 3.1) plus a typed EAP packet-header view (RFC 3748 section 4).
+//! * [`encode`] - high-level reply builder that wires the pieces above
 //!   together.
 //!
 //! # Security defaults
 //!
-//! Two policies the codec applies by default — both can be relaxed per
+//! Two policies the codec applies by default - both can be relaxed per
 //! request when an integration genuinely requires it:
 //!
 //! 1. **Reply-side Message-Authenticator is mandatory.**
-//!    Every reply we encode (Access-Accept/Reject/Challenge,
-//!    Accounting-Response, CoA-ACK/NAK, Disconnect-ACK/NAK) carries an
-//!    `Message-Authenticator` attribute (RFC 3579 §3.2) computed over
-//!    the final packet bytes. This blunts the `BlastRADIUS` class of
+//!    Every encoded reply (`Access-Accept`/`Access-Reject`/`Access-Challenge`,
+//!    `Accounting-Response`, `CoA-ACK`/`CoA-NAK`, `Disconnect-ACK`/`Disconnect-NAK`)
+//!    carries a `Message-Authenticator` attribute (RFC 3579 section 3.2) computed
+//!    over the final packet bytes. This mitigates the `BlastRADIUS` class of
 //!    attacks (CVE-2024-3596) by binding the response to the shared
-//!    secret with HMAC-MD5, not just MD5 of `Code||ID||Length||…`.
-//!    Historically this attribute was only required for EAP and
-//!    Status-Server packets; we apply it to *every* reply.
+//!    secret with HMAC-MD5, not just MD5 of `Code||ID||Length||...`.
 //!
-//! 2. **Request-side Message-Authenticator is verified when present.**
-//!    If a request carries a Message-Authenticator, the codec validates
-//!    it before any handler runs and rejects the packet on mismatch —
+//! 2. **Request-side Message-Authenticator is required by default.**
+//!    If a request carries a Message-Authenticator, the server validates
+//!    it before any handler runs and rejects the packet on mismatch,
 //!    independent of whether the request also carries an EAP-Message.
-//!    A future server-level policy hook will let operators *require*
-//!    the attribute on inbound Access-Requests as well, which is the
-//!    direction RFC drafts (`draft-ietf-radext-deprecating-radius`)
-//!    are heading.
+//!    Client records require the attribute on Access-Requests unless the
+//!    operator explicitly enables the legacy opt-out. EAP requests always
+//!    require it.
 //!
 //! # Send / receive flow
 //!
-//! Send: [`encode::Reply::new`] → `add_attribute` → `seal_for(request,
-//! secret)` → `as_bytes()` → socket. The seal step inserts the
+//! Send: [`encode::Reply::new`] -> `add_attribute` -> `seal_for(request,
+//! secret)` -> `as_bytes()` -> socket. The seal step inserts the
 //! Message-Authenticator placeholder, patches the length, computes the
 //! HMAC, and finally computes the Response Authenticator.
 //!
 //! Receive: [`PacketBuffer::from_bytes`] (or [`header::Header::parse`]
-//! for stack-only parsing) → [`PacketBuffer::attributes_iter`] →
-//! per-attribute typed `get`s → optional
+//! for stack-only parsing) -> [`PacketBuffer::attributes_iter`] ->
+//! per-attribute typed `get`s -> optional
 //! [`message_authenticator::verify`] / [`authenticator::verify_request`].
 
 pub mod attributes;
@@ -69,7 +66,7 @@ use constants::VENDOR_SPECIFIC as VENDOR_SPECIFIC_TYPE;
 use header::{Code, Header, HeaderError, MAX_PACKET_LEN, MIN_PACKET_LEN};
 
 /// Maximum encoded length of a single attribute's value field
-/// (RFC 2865 §5: the Length byte is 1 octet and counts the 2-byte TLV
+/// (RFC 2865 section 5: the Length byte is 1 octet and counts the 2-byte TLV
 /// header).
 const MAX_ATTRIBUTE_VALUE_LEN: usize = u8::MAX as usize - 2;
 
@@ -88,14 +85,14 @@ pub enum CodecError {
         attempted: usize,
     },
     /// The supplied attribute value exceeds the 253-byte maximum a
-    /// single Length byte can describe (RFC 2865 §5).
+    /// single Length byte can describe (RFC 2865 section 5).
     AttributeValueTooLong {
         /// Length of the value the caller passed in.
         len: usize,
     },
     /// The attribute is not permitted in a packet of this code.
     ///
-    /// For example, `Tunnel-Password` (RFC 2868 §3.5) may only appear
+    /// For example, `Tunnel-Password` (RFC 2868 section 3.5) may only appear
     /// in an `Access-Accept` packet.
     WrongPacketType,
     /// A request builder owns this attribute's encoding.
@@ -147,7 +144,7 @@ impl std::error::Error for CodecError {}
 /// validates the header, and stores the bytes for subsequent attribute
 /// iteration.
 ///
-/// The internal `Vec<u8>` representation is an implementation detail —
+/// The internal `Vec<u8>` representation is an implementation detail -
 /// callers never see `Deref<Target = Vec<u8>>` and must not depend on
 /// the storage. A future revision may swap in a slab- or pool-backed
 /// allocator.
@@ -176,13 +173,10 @@ impl<'a> TlvWriter<'a> {
         Self { out }
     }
 
-    /// Append a typed TLV child by handle.
+    /// Appends a typed TLV child by handle.
     ///
-    /// The `attr.parent` field is **not** validated against the
-    /// enclosing parent's type byte — it is the caller's job to use
-    /// matching handles. Mixing children from different parents
-    /// silently produces a packet that is well-framed but does not
-    /// match any dictionary.
+    /// `attr.parent` is not validated against the enclosing parent's
+    /// type byte.
     ///
     /// # Errors
     ///
@@ -196,13 +190,10 @@ impl<'a> TlvWriter<'a> {
         self.write_child(attr.child, value)
     }
 
-    /// Vendor TLV equivalent of [`add`](Self::add): emit a child
-    /// described by a [`typed::VsaTlvAttr`] handle.
+    /// Appends a vendor-specific TLV child by handle.
     ///
-    /// Inside [`PacketBuffer::add_vsa_tlv`] the writer is already
-    /// scoped to a specific vendor and parent, so only the handle's
-    /// `child` byte is consulted. The `vendor` and `parent` fields
-    /// are not cross-checked against the enclosing envelope.
+    /// `attr.vendor` and `attr.parent` are not cross-checked against
+    /// the enclosing envelope.
     ///
     /// # Errors
     ///
@@ -244,12 +235,7 @@ impl<'a> TlvWriter<'a> {
         Ok(self)
     }
 
-    /// Append a TLV child by raw `(sub_type, value)`.
-    ///
-    /// Escape hatch for sub-attributes that have no typed handle
-    /// (custom vendor extensions, opaque blobs, future dictionary
-    /// entries). Validates the sub-length budget the same way
-    /// [`add`](Self::add) does.
+    /// Appends a TLV child by raw `(sub_type, value)`.
     ///
     /// # Errors
     ///
@@ -269,29 +255,19 @@ impl<'a> TlvWriter<'a> {
 }
 
 impl PacketBuffer {
-    /// Build a fresh buffer pre-loaded with a 20-byte header.
+    /// Creates a fresh buffer pre-loaded with a 20-byte header.
     ///
     /// Equivalent to [`with_capacity`](Self::with_capacity) using the
-    /// protocol maximum (4 096 bytes). Use [`with_capacity`](Self::with_capacity)
-    /// when the expected reply is small and the up-front allocation matters.
-    ///
-    /// Length is initialized to 20 (header-only) so the buffer is
-    /// always [`Header::parse`]-clean; the encode-side seal patches
-    /// the Length and Authenticator fields with their final values.
+    /// protocol maximum (4,096 bytes).
     #[must_use]
     pub fn new(code: Code, identifier: u8) -> Self {
         Self::with_capacity(code, identifier, MAX_PACKET_LEN)
     }
 
-    /// Like [`new`](Self::new) but the underlying `Vec` is allocated
-    /// with the supplied capacity hint instead of the protocol
-    /// maximum. The hint is clamped to `[MIN_PACKET_LEN, MAX_PACKET_LEN]`.
-    ///
-    /// # Panics
-    ///
-    /// Never — `MIN_PACKET_LEN` is a small constant that always fits
-    /// in `u16`.
+    /// Creates a fresh buffer whose underlying `Vec` is pre-allocated
+    /// with `capacity` clamped to `20..=4096`.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)] // MIN_PACKET_LEN always fits in u16
     pub fn with_capacity(code: Code, identifier: u8, capacity: usize) -> Self {
         let capacity = capacity.clamp(MIN_PACKET_LEN, MAX_PACKET_LEN);
         let mut inner = Vec::with_capacity(capacity);
@@ -304,11 +280,10 @@ impl PacketBuffer {
         Self { inner }
     }
 
-    /// Construct from a received datagram.
+    /// Constructs a buffer from a received datagram.
     ///
-    /// Runs [`Header::parse`] for validation; the resulting buffer
-    /// owns *exactly* the on-wire length of the packet (any trailing
-    /// padding in the datagram is dropped here).
+    /// Runs [`Header::parse`] for validation; the resulting buffer owns
+    /// the declared on-wire packet length and drops any trailing padding.
     ///
     /// # Errors
     ///
@@ -328,21 +303,14 @@ impl PacketBuffer {
         }
     }
 
-    /// Recycle this buffer for a new packet without freeing its
-    /// backing allocation. The header is rewritten with the supplied
-    /// `code` / `identifier`, the Authenticator placeholder is
-    /// re-zeroed, the length is reset to `MIN_PACKET_LEN`, and the
-    /// attribute region is cleared.
+    /// Recycles this buffer for a new packet without freeing its backing
+    /// allocation.
     ///
-    /// Designed for hot-path consumers that hold a `PacketBuffer`
-    /// across many requests (e.g. a per-task scratch buffer or a
-    /// pool); pairs with [`Reply::from_buffer`](encode::Reply::from_buffer)
-    /// to drop the per-reply allocation.
-    ///
-    /// # Panics
-    ///
-    /// Never — `MIN_PACKET_LEN` is a small constant that always fits
-    /// in `u16`.
+    /// Rewrites the header with `code` and `identifier`, zeroes the
+    /// Authenticator placeholder, resets the length to `MIN_PACKET_LEN`,
+    /// and clears the attribute region. Pairs with
+    /// [`encode::Reply::from_buffer`].
+    #[allow(clippy::missing_panics_doc)] // MIN_PACKET_LEN always fits in u16
     pub fn reset(&mut self, code: Code, identifier: u8) {
         self.inner.clear();
         self.inner.push(code.0);
@@ -353,30 +321,24 @@ impl PacketBuffer {
         debug_assert_eq!(self.inner.len(), MIN_PACKET_LEN);
     }
 
-    /// Borrow the wire bytes. Only meaningful after the buffer has
-    /// been sealed (length patched, authenticator computed).
+    /// Borrows the wire bytes. Only meaningful after the buffer has
+    /// been sealed.
     #[inline]
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.inner
     }
 
-    /// Re-parse and return the fixed header. Cheap — the bytes are
-    /// already validated, so this never fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the buffer's invariants have been violated by
-    /// internal misuse; never on construction-validated input.
+    /// Re-parses and returns the fixed header.
     #[must_use]
+    #[allow(clippy::missing_panics_doc)] // buffer invariants guarantee a valid 20-byte header
     pub fn header(&self) -> Header {
         Header::parse(&self.inner)
             .expect("PacketBuffer invariants guarantee a parseable header")
             .0
     }
 
-    /// Slice of the attribute region (everything after the 20-byte
-    /// header, up to the wire length field).
+    /// Returns the attribute region (everything after the 20-byte header).
     #[inline]
     #[must_use]
     pub fn attributes(&self) -> &[u8] {
@@ -386,32 +348,21 @@ impl PacketBuffer {
         &self.inner[MIN_PACKET_LEN..]
     }
 
-    /// Zero-copy iterator over the attribute list.
+    /// Returns a zero-copy iterator over the attribute list.
     #[inline]
     #[must_use]
     pub fn attributes_iter(&self) -> AttributesIter<'_> {
         attributes::iter(self.attributes())
     }
 
-    /// Append a single attribute slot.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodecError::AttributeValueTooLong`] when `val` would
-    /// not fit in one Length byte, or [`CodecError::PacketTooLarge`]
-    /// when the append would push the buffer past 4 096 bytes.
-    /// Append a TLV attribute to the packet.
+    /// Appends a TLV attribute to the packet.
     ///
     /// # Errors
     ///
     /// Returns [`CodecError::AttributeValueTooLong`] if `val` exceeds
-    /// 253 bytes, or [`CodecError::PacketTooLarge`] if appending
-    /// would push the packet past 4 096 bytes.
-    ///
-    /// # Panics
-    ///
-    /// Never — the bounds check above guarantees the length cast fits
-    /// in `u8`.
+    /// 253 bytes, or [`CodecError::PacketTooLarge`] if appending would
+    /// push the packet past 4,096 bytes.
+    #[allow(clippy::missing_panics_doc)] // bounds check keeps added <= 255
     pub fn add_attribute(&mut self, typ: u8, val: &[u8]) -> Result<(), CodecError> {
         if val.len() > MAX_ATTRIBUTE_VALUE_LEN {
             return Err(CodecError::AttributeValueTooLong { len: val.len() });
@@ -430,33 +381,18 @@ impl PacketBuffer {
         Ok(())
     }
 
-    /// Append a TLV attribute whose value bytes are produced by a
-    /// closure writing directly into the packet buffer.
+    /// Appends a TLV attribute whose value bytes are written directly
+    /// into the packet buffer by `write`.
     ///
-    /// Reserves the 2-byte TLV header, hands the closure a mutable
-    /// `Vec<u8>` to extend, then patches the length byte. On any
-    /// length-bound violation the buffer is rolled back to its
-    /// pre-call state and the corresponding [`CodecError`] is
-    /// returned, so callers never observe a half-written attribute.
-    ///
-    /// This is the encode-side primitive the typed [`add`]
-    /// and [`add_vsa`] helpers build on; consumers wanting
-    /// to hand-pack a non-trivial framing (e.g. nested TLVs) can use
-    /// it directly.
-    ///
-    /// [`add`]: Self::add
-    /// [`add_vsa`]: Self::add_vsa
+    /// On any length-bound violation the buffer is rolled back to its
+    /// pre-call state so partial attributes are never exposed.
     ///
     /// # Errors
     ///
-    /// Returns [`CodecError::AttributeValueTooLong`] when the closure
-    /// wrote more than 253 bytes, or [`CodecError::PacketTooLarge`]
-    /// when the resulting packet would exceed 4 096 bytes.
-    ///
-    /// # Panics
-    ///
-    /// Never — the length-bound checks above guarantee the final
-    /// `u8` cast for the TLV length byte fits.
+    /// Returns [`CodecError::AttributeValueTooLong`] when `write`
+    /// appends more than 253 bytes, or [`CodecError::PacketTooLarge`]
+    /// when the resulting packet would exceed 4,096 bytes.
+    #[allow(clippy::missing_panics_doc)] // bounds check keeps val_len + 2 <= 255
     pub fn add_attribute_with<F>(&mut self, typ: u8, write: F) -> Result<(), CodecError>
     where
         F: FnOnce(&mut Vec<u8>),
@@ -496,14 +432,8 @@ impl PacketBuffer {
         Ok(())
     }
 
-    /// Append a top-level attribute described by a typed handle,
+    /// Appends a top-level attribute described by a typed handle,
     /// converting `value` through [`typed::IntoWire`].
-    ///
-    /// The wire-type marker on the handle picks the encoding, so
-    /// `add(attrs::USER_NAME, "alice")` writes the UTF-8
-    /// bytes while `add(attrs::NAS_PORT, 12u32)` writes the
-    /// big-endian 4-byte integer — no manual conversion at the call
-    /// site.
     ///
     /// # Errors
     ///
@@ -517,21 +447,15 @@ impl PacketBuffer {
         self.add_attribute_with(attr.code, |out| value.write_value(out))
     }
 
-    /// Append a Vendor-Specific Attribute described by a typed handle.
+    /// Appends a Vendor-Specific Attribute described by a typed handle.
     ///
-    /// Builds the RFC 2865 §5.26 envelope —
-    /// `26 | total-len | vendor-id (4) | vendor-type | vendor-len | value` —
-    /// around the value bytes produced by [`typed::IntoWire`]. Multi-VSA
-    /// packing inside a single type-26 slot is intentionally not done;
-    /// each call writes one VSA in its own attribute, matching the
-    /// `FreeRADIUS` / Microsoft NPS interop default.
+    /// Writes a single RFC 2865 section 5.26 VSA envelope per call.
     ///
     /// # Errors
     ///
     /// Forwards every [`CodecError`] surfaced by
-    /// [`add_attribute_with`](Self::add_attribute_with). The
-    /// effective payload limit is 247 bytes (253 − 6 for the vendor
-    /// envelope).
+    /// [`add_attribute_with`](Self::add_attribute_with). The effective
+    /// payload limit is 247 bytes (253 - 6 for the vendor envelope).
     pub fn add_vsa<T, V>(&mut self, attr: typed::VsaAttr<T>, value: V) -> Result<(), CodecError>
     where
         T: typed::WireType,
@@ -555,31 +479,18 @@ impl PacketBuffer {
         })
     }
 
-    /// Append a top-level TLV-typed parent attribute, building its
-    /// nested sub-attributes through a closure.
+    /// Appends a top-level TLV-typed parent attribute, building its
+    /// nested sub-attributes through `build`.
     ///
-    /// `parent_type` is the parent's attribute type byte
-    /// (e.g. 173 for `IPv6-6rd-Configuration`). The closure receives
-    /// a [`TlvWriter`] for emitting children with either a typed
-    /// [`TlvAttr`] handle ([`TlvWriter::add`]) or a raw
-    /// `(sub_type, value)` pair ([`TlvWriter::add_raw`]). Each child
-    /// is framed as `sub_type (1) || sub_length (1) || value` inside
-    /// the parent's value bytes.
-    ///
-    /// Children write straight into the parent's value region with
-    /// no intermediate buffer. On any error the underlying buffer is
-    /// rolled back to its pre-call state, so partial writes never
-    /// reach the wire.
-    ///
-    /// [`TlvAttr`]: typed::TlvAttr
+    /// On any error the buffer is rolled back to its pre-call state so
+    /// partial writes are never exposed.
     ///
     /// # Errors
     ///
-    /// - [`CodecError::AttributeValueTooLong`] — a single child's
-    ///   bytes would not fit in one sub-length byte (`> 253`), or
-    ///   the assembled parent value exceeds 253 bytes.
-    /// - [`CodecError::PacketTooLarge`] — appending would push the
-    ///   packet past 4 096 bytes.
+    /// - [`CodecError::AttributeValueTooLong`] - a child value exceeds
+    ///   253 bytes, or the assembled parent value exceeds 253 bytes.
+    /// - [`CodecError::PacketTooLarge`] - appending would push the
+    ///   packet past 4,096 bytes.
     pub fn add_tlv<F>(&mut self, parent_type: u8, build: F) -> Result<(), CodecError>
     where
         F: FnOnce(&mut TlvWriter<'_>) -> Result<(), CodecError>,
@@ -603,24 +514,16 @@ impl PacketBuffer {
         Ok(())
     }
 
-    /// Append a Vendor-Specific Attribute whose body is a TLV parent.
-    ///
-    /// Wraps the standard VSA envelope —
-    /// `26 || total-len || vendor-id (4) || vendor-type ||
-    /// vendor-len || data` — around a TLV region built by `build`.
-    /// Inside `data`, each child the closure adds is laid out as
-    /// `sub_type (1) || sub_length (1) || value`, matching
-    /// [`add_tlv`](Self::add_tlv).
+    /// Appends a Vendor-Specific Attribute whose body is a TLV parent,
+    /// building its children through `build`.
     ///
     /// # Errors
     ///
-    /// - [`CodecError::AttributeValueTooLong`] — a single child
-    ///   exceeds the 253-byte sub-length limit, or the assembled
-    ///   parent value (vendor envelope + TLV region) exceeds 253
-    ///   bytes. The effective TLV-region budget is 247 bytes
-    ///   (253 − 6 for the vendor envelope).
-    /// - [`CodecError::PacketTooLarge`] — appending would push the
-    ///   packet past 4 096 bytes.
+    /// - [`CodecError::AttributeValueTooLong`] - a child exceeds 253
+    ///   bytes, or the assembled parent value (vendor envelope plus TLV
+    ///   region) exceeds 253 bytes (247 bytes effective TLV budget).
+    /// - [`CodecError::PacketTooLarge`] - appending would push the
+    ///   packet past 4,096 bytes.
     pub fn add_vsa_tlv<F>(
         &mut self,
         vendor: u32,
@@ -699,21 +602,13 @@ impl PacketBuffer {
         self.inner.drain(range);
     }
 
-    /// Finalize this buffer as an outbound RFC 2866 / RFC 5176
-    /// request: patch the Length field, then compute the Authenticator
-    /// as `MD5(packet-with-zeroed-auth || secret)` and write it into
-    /// place. Returns the wire bytes.
+    /// Finalizes this buffer as an outbound RFC 2866 / RFC 5176 request
+    /// (`Accounting-Request`, `CoA-Request`, or `Disconnect-Request`).
     ///
-    /// The same formula covers `Accounting-Request` (RFC 2866 §3),
-    /// `CoA-Request`, and `Disconnect-Request` (RFC 5176 §2). Do *not*
-    /// use this for `Access-Request`: that code carries a 16-byte
-    /// random value in the Authenticator field, generated via
-    /// [`authenticator::random_request_authenticator`].
-    ///
-    /// Most consumers do not need this directly — the server pipeline
-    /// receives requests, it does not originate them. The helper is
-    /// exposed for the `CoA` / Disconnect originator and for
-    /// integration tests / fuzz harnesses that craft request packets.
+    /// Patches the Length field, computes the Authenticator as
+    /// `MD5(packet-with-zeroed-auth || secret)`, and writes it into place.
+    /// Do not use this for `Access-Request`; use
+    /// [`Self::seal_as_random_authenticator_request`] instead.
     #[must_use]
     pub fn seal_as_zeroed_request(mut self, secret: &[u8]) -> Self {
         self.patch_length();
@@ -722,21 +617,17 @@ impl PacketBuffer {
         self
     }
 
-    /// Finalize this buffer as an outbound RFC 2865 Access-Request
-    /// (or RFC 5997 Status-Server) frame: install the supplied
-    /// random Request Authenticator, append a `Message-Authenticator`
-    /// (RFC 3579 §3.2) signed against the final packet bytes, and
-    /// patch the Length field.
+    /// Finalizes this buffer as an outbound RFC 2865 `Access-Request` or
+    /// RFC 5997 `Status-Server` packet.
     ///
-    /// Used for Status-Server probes and by test / fuzz harnesses
-    /// that craft Access-Request frames. The server pipeline
-    /// receives Access-Requests; it does not originate them.
+    /// Installs `request_authenticator`, appends a signed
+    /// `Message-Authenticator` (RFC 3579 section 3.2), and patches the
+    /// Length field.
     ///
     /// # Errors
     ///
-    /// Returns [`CodecError::PacketTooLarge`] if appending the
-    /// 18-byte Message-Authenticator slot would push the packet
-    /// past the 4 096-byte cap.
+    /// Returns [`CodecError::PacketTooLarge`] if appending the 18-byte
+    /// `Message-Authenticator` slot would push the packet past 4,096 bytes.
     pub fn seal_as_random_authenticator_request(
         mut self,
         request_authenticator: &[u8; 16],
@@ -912,7 +803,7 @@ mod tests {
         assert_eq!(pkt.as_bytes().len(), before);
     }
 
-    // ── TLV encoder ────────────────────────────────────────────────
+    // -- TLV encoder ------------------------------------------------
 
     #[test]
     fn add_tlv_writes_nested_children() {
@@ -1007,7 +898,7 @@ mod tests {
         let mut pkt = PacketBuffer::new(Code::ACCESS_ACCEPT, 1);
         let before = pkt.as_bytes().len();
         // 250-byte child + 2-byte sub-TLV header + 6-byte vendor
-        // envelope > 253 — outer cap catches this.
+        // envelope > 253 - outer cap catches this.
         let big = vec![0u8; 250];
         let err = pkt
             .add_vsa_tlv(25053, 146, |t| {

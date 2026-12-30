@@ -3,12 +3,12 @@
 //! RADIUS itself does not call AES directly, but two adjacent
 //! protocol surfaces do:
 //!
-//! * **MS-MPPE key transport (RFC 2548 §2.4.2 / §2.4.3)** delivers
+//! * **MS-MPPE key transport (RFC 2548 section 2.4.2 / section 2.4.3)** delivers
 //!   session keys to a NAS using an MD5-keystream construction; the
 //!   AES variants in current Microsoft NPS deployments substitute
 //!   AES-128 in CBC mode for the keystream step.
-//! * **EAP method derivations** — EAP-FAST (RFC 4851 §5.1), EAP-TEAP
-//!   (RFC 7170 §5.4), EAP-AKA' (RFC 5448 §3.4.1) — wrap session
+//! * **EAP method derivations** - EAP-FAST (RFC 4851 section 5.1), EAP-TEAP
+//!   (RFC 7170 section 5.4), EAP-AKA' (RFC 5448 section 3.4.1) - wrap session
 //!   keys with AES-128 in ECB or CBC.
 //!
 //! Exposed here so the companion `radius-tokio-eap` crate and
@@ -18,7 +18,7 @@
 //!
 //! Keys are split by length: [`Aes128Key`] (16-byte) and
 //! [`Aes256Key`] (32-byte). Each wraps a pre-expanded `AES_KEY`
-//! schedule for either encryption or decryption — distinct types
+//! schedule for either encryption or decryption - distinct types
 //! prevent feeding a decryption schedule to an encrypt call (which
 //! would silently produce garbage).
 //!
@@ -67,7 +67,7 @@ enum Direction {
 }
 
 impl Aes128Key {
-    /// Build an encryption schedule from a 16-byte key.
+    /// Creates an encryption schedule from a 16-byte key.
     #[must_use]
     pub fn new_encrypt(key: &[u8; 16]) -> Self {
         Self {
@@ -76,7 +76,7 @@ impl Aes128Key {
         }
     }
 
-    /// Build a decryption schedule from a 16-byte key.
+    /// Creates a decryption schedule from a 16-byte key.
     #[must_use]
     pub fn new_decrypt(key: &[u8; 16]) -> Self {
         Self {
@@ -85,7 +85,7 @@ impl Aes128Key {
         }
     }
 
-    /// Encrypt one 16-byte block under this key.
+    /// Encrypts one 16-byte block under this key.
     ///
     /// # Panics
     ///
@@ -99,12 +99,12 @@ impl Aes128Key {
         );
         let mut out = [0u8; BLOCK_SIZE];
         // SAFETY: input and output are 16 bytes each (AES block size);
-        // sched is an initialised encryption schedule for this key.
+        // sched is an initialized encryption schedule for this key.
         unsafe { AES_encrypt(block.as_ptr(), out.as_mut_ptr(), &raw const self.sched) };
         out
     }
 
-    /// Decrypt one 16-byte block under this key.
+    /// Decrypts one 16-byte block under this key.
     ///
     /// # Panics
     ///
@@ -118,20 +118,19 @@ impl Aes128Key {
         );
         let mut out = [0u8; BLOCK_SIZE];
         // SAFETY: input and output are 16 bytes each (AES block size);
-        // sched is an initialised decryption schedule for this key.
+        // sched is an initialized decryption schedule for this key.
         unsafe { AES_decrypt(block.as_ptr(), out.as_mut_ptr(), &raw const self.sched) };
         out
     }
 
-    /// CBC-encrypt `input` into `output` in place of the supplied
-    /// `iv` (which is updated to the trailing ciphertext block, so
-    /// callers can stream a longer message in segments).
+    /// Encrypts `input` into `output` in CBC mode, updating `iv` to the
+    /// final ciphertext block.
     ///
     /// # Errors
     ///
     /// Returns [`AesError`] if `input.len()` is not a multiple of
-    /// [`BLOCK_SIZE`] or `output.len()` differs from `input.len()`,
-    /// or the schedule is for decryption.
+    /// [`BLOCK_SIZE`], `output.len()` differs from `input.len()`, or
+    /// the schedule is for decryption.
     pub fn cbc_encrypt(
         &self,
         input: &[u8],
@@ -144,12 +143,14 @@ impl Aes128Key {
         cbc(input, output, iv, &self.sched, AES_ENCRYPT)
     }
 
-    /// CBC-decrypt `input` into `output`. Mirror of
-    /// [`cbc_encrypt`](Self::cbc_encrypt).
+    /// Decrypts `input` into `output` in CBC mode, updating `iv` to the
+    /// final ciphertext block.
     ///
     /// # Errors
     ///
-    /// As for [`cbc_encrypt`](Self::cbc_encrypt).
+    /// Returns [`AesError`] if `input.len()` is not a multiple of
+    /// [`BLOCK_SIZE`], `output.len()` differs from `input.len()`, or
+    /// the schedule is for encryption.
     pub fn cbc_decrypt(
         &self,
         input: &[u8],
@@ -180,7 +181,7 @@ pub struct Aes256Key {
 }
 
 impl Aes256Key {
-    /// Build an encryption schedule from a 32-byte key.
+    /// Creates an encryption schedule from a 32-byte key.
     #[must_use]
     pub fn new_encrypt(key: &[u8; 32]) -> Self {
         Self {
@@ -189,7 +190,7 @@ impl Aes256Key {
         }
     }
 
-    /// Build a decryption schedule from a 32-byte key.
+    /// Creates a decryption schedule from a 32-byte key.
     #[must_use]
     pub fn new_decrypt(key: &[u8; 32]) -> Self {
         Self {
@@ -198,7 +199,7 @@ impl Aes256Key {
         }
     }
 
-    /// Encrypt one 16-byte block. See [`Aes128Key::encrypt_block`].
+    /// Encrypts one 16-byte block. See [`Aes128Key::encrypt_block`].
     ///
     /// # Panics
     ///
@@ -216,7 +217,7 @@ impl Aes256Key {
         out
     }
 
-    /// Decrypt one 16-byte block. See [`Aes128Key::decrypt_block`].
+    /// Decrypts one 16-byte block. See [`Aes128Key::decrypt_block`].
     ///
     /// # Panics
     ///
@@ -234,7 +235,7 @@ impl Aes256Key {
         out
     }
 
-    /// CBC-encrypt. See [`Aes128Key::cbc_encrypt`].
+    /// Encrypts `input` into `output` in CBC mode. See [`Aes128Key::cbc_encrypt`].
     ///
     /// # Errors
     ///
@@ -251,7 +252,7 @@ impl Aes256Key {
         cbc(input, output, iv, &self.sched, AES_ENCRYPT)
     }
 
-    /// CBC-decrypt. See [`Aes128Key::cbc_decrypt`].
+    /// Decrypts `input` into `output` in CBC mode. See [`Aes128Key::cbc_decrypt`].
     ///
     /// # Errors
     ///
@@ -337,7 +338,7 @@ fn build_schedule(key: &[u8], dir: Direction) -> AES_KEY {
     // aws-lc returns 0 on success; non-zero indicates an invalid key
     // size, which we have already constrained at the type level.
     assert_eq!(ret, 0, "AES_set_{dir:?}_key failed");
-    // SAFETY: AES_set_*_key returned 0, all fields are initialised.
+    // SAFETY: AES_set_*_key returned 0, all fields are initialized.
     unsafe { sched.assume_init() }
 }
 
@@ -373,9 +374,9 @@ fn cbc(
         return Ok(());
     }
     // SAFETY: input/output are checked to be equal length and a
-    // multiple of BLOCK_SIZE; sched is an initialised schedule for
+    // multiple of BLOCK_SIZE; sched is an initialized schedule for
     // the requested direction; iv is a mutable 16-byte slice;
-    // enc ∈ {AES_ENCRYPT, AES_DECRYPT}.
+    // enc in {AES_ENCRYPT, AES_DECRYPT}.
     unsafe {
         AES_cbc_encrypt(
             input.as_ptr(),
@@ -403,7 +404,7 @@ mod tests {
             })
     }
 
-    // FIPS 197 Appendix B.1: AES-128 with key=000102…0f, input=00112233…ff.
+    // FIPS 197 Appendix B.1: AES-128 with key=000102...0f, input=00112233...ff.
     #[test]
     fn fips197_aes128_known_answer() {
         let key = [
@@ -420,7 +421,7 @@ mod tests {
         assert_eq!(pt, plaintext);
     }
 
-    // FIPS 197 Appendix C.3: AES-256 with key=000102…1f, input=00112233…ff.
+    // FIPS 197 Appendix C.3: AES-256 with key=000102...1f, input=00112233...ff.
     #[test]
     fn fips197_aes256_known_answer() {
         let key = [

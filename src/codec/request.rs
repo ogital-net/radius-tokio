@@ -42,47 +42,48 @@ impl Request {
         }
     }
 
-    /// Begin an Access-Request.
+    /// Creates an `Access-Request` builder.
     #[must_use]
     pub fn access() -> Self {
         Self::new(Code::ACCESS_REQUEST)
     }
 
-    /// Begin an Accounting-Request.
+    /// Creates an `Accounting-Request` builder.
     #[must_use]
     pub fn accounting() -> Self {
         Self::new(Code::ACCOUNTING_REQUEST)
     }
 
-    /// Begin a Status-Server probe.
+    /// Creates a `Status-Server` probe builder.
     #[must_use]
     pub fn status_server() -> Self {
         Self::new(Code::STATUS_SERVER)
     }
 
-    /// Begin a CoA-Request.
+    /// Creates a `CoA-Request` builder.
     #[must_use]
     pub fn coa() -> Self {
         Self::new(Code::COA_REQUEST)
     }
 
-    /// Begin a Disconnect-Request.
+    /// Creates a `Disconnect-Request` builder.
     #[must_use]
     pub fn disconnect() -> Self {
         Self::new(Code::DISCONNECT_REQUEST)
     }
 
-    /// The outgoing packet code.
+    /// Returns the outgoing packet code.
     #[must_use]
     pub fn code(&self) -> Code {
         self.buf.header().code
     }
 
-    /// Set a PAP password, replacing any previous password.
+    /// Sets a PAP password, replacing any previous password.
     ///
-    /// The owned plaintext is scrubbed on drop, including failed sends.
+    /// The owned plaintext is scrubbed on drop, including after failed sends.
     ///
     /// # Errors
+    ///
     /// Rejects non-Access requests and passwords longer than 128 bytes.
     pub fn user_password(&mut self, plaintext: &[u8]) -> Result<&mut Self, CodecError> {
         if self.code() != Code::ACCESS_REQUEST {
@@ -104,9 +105,10 @@ impl Request {
         Ok(())
     }
 
-    /// Append a raw attribute. Use `user_password` for PAP credentials.
+    /// Appends a raw attribute. Use [`Self::user_password`] for PAP credentials.
     ///
     /// # Errors
+    ///
     /// Rejects builder-managed attributes and forwards codec limits.
     pub fn add_attribute(&mut self, typ: u8, value: &[u8]) -> Result<&mut Self, CodecError> {
         Self::check_attribute(typ)?;
@@ -114,9 +116,10 @@ impl Request {
         Ok(self)
     }
 
-    /// Append a typed dictionary attribute.
+    /// Appends a typed dictionary attribute.
     ///
     /// # Errors
+    ///
     /// Rejects builder-managed attributes and forwards codec limits.
     pub fn add<T: WireType, V: IntoWire<T>>(
         &mut self,
@@ -128,9 +131,10 @@ impl Request {
         Ok(self)
     }
 
-    /// Append a typed vendor-specific attribute.
+    /// Appends a typed vendor-specific attribute.
     ///
     /// # Errors
+    ///
     /// Forwards attribute and packet length errors.
     pub fn add_vsa<T: WireType, V: IntoWire<T>>(
         &mut self,
@@ -141,9 +145,10 @@ impl Request {
         Ok(self)
     }
 
-    /// Append a nested TLV attribute.
+    /// Appends a nested TLV attribute.
     ///
     /// # Errors
+    ///
     /// Rejects builder-managed attributes and forwards codec errors.
     pub fn add_tlv<F>(&mut self, typ: u8, build: F) -> Result<&mut Self, CodecError>
     where
@@ -154,17 +159,19 @@ impl Request {
         Ok(self)
     }
 
-    /// Echo an opaque State value from an Access-Challenge.
+    /// Appends an opaque `State` attribute from an `Access-Challenge`.
     ///
     /// # Errors
+    ///
     /// Forwards attribute and packet length errors.
     pub fn add_state(&mut self, state: &[u8]) -> Result<&mut Self, CodecError> {
         self.add_attribute(24, state)
     }
 
-    /// Fragment an EAP packet into consecutive EAP-Message attributes.
+    /// Fragments an EAP packet into consecutive `EAP-Message` attributes.
     ///
     /// # Errors
+    ///
     /// Forwards packet length errors; failed appends are rolled back.
     pub fn add_eap_message(&mut self, packet: &[u8]) -> Result<&mut Self, CodecError> {
         let previous = self.buf.attributes().len();
@@ -206,7 +213,7 @@ impl Request {
 
     /// Seal a fresh Status-Server probe from an unsealed template so
     /// each UDP retry carries a new Identifier and a new Request
-    /// Authenticator (RFC 5997 §4.1).
+    /// Authenticator (RFC 5997 section 4.1).
     pub(crate) fn seal_status_probe(&self, identifier: u8, secret: &[u8]) -> PacketBuffer {
         debug_assert_eq!(self.code(), Code::STATUS_SERVER);
         debug_assert!(self.password.is_none());

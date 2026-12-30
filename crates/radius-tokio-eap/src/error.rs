@@ -11,7 +11,7 @@
 pub enum Error {
     /// A TLS-EAP frame was malformed (short header, length field
     /// inconsistent with the L bit, fragment data shorter than the
-    /// declared length, …). See [`crate::framing`] for the wire
+    /// declared length, ...). See [`crate::framing`] for the wire
     /// shape.
     Framing(&'static str),
 
@@ -33,7 +33,7 @@ pub enum Error {
 
     /// The supplicant's first fragment did not advertise a total
     /// length (`L` bit unset on the first fragment of a multi-part
-    /// message). Required by RFC 5216 §3.2.
+    /// message). Required by RFC 5216 section 3.2.
     MissingTotalLength,
 
     /// EAP packet parsing surfaced an error. Forwarded verbatim
@@ -41,7 +41,7 @@ pub enum Error {
     Eap(radius_tokio::eap::PacketError),
 
     /// Wraps any error surfaced by the underlying TLS implementation
-    /// (handshake failure, fatal alert, …). The string is for
+    /// (handshake failure, fatal alert, ...). The string is for
     /// diagnostics only; programmatic callers should inspect the
     /// session state instead.
     Tls(String),

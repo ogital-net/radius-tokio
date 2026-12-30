@@ -20,7 +20,7 @@ repository = "https://github.com/ogital-net/radius-tokio"
 
 # Centralized dependency versions. External crates pin their version
 # here; members reference them with `dep.workspace = true` and may
-# layer their own `features = […]` / `optional = true` on top.
+# layer their own `features = [...]` / `optional = true` on top.
 # Inter-crate `path + version` pairs also live here so a workspace
 # version bump only touches `workspace.package.version` plus the
 # three internal entries below.
@@ -29,11 +29,11 @@ radius-tokio = { path = ".", version = "0.1.0" }
 radius-tokio-dict = { path = "crates/radius-tokio-dict", version = "0.1.0" }
 radius-tokio-dict-codegen = { path = "crates/radius-tokio-dict-codegen", version = "0.1.0" }
 # Tokio: `default-features = false` is set workspace-wide because
-# tokio's `default` feature set is empty in 1.x — carrying it through
+# tokio's `default` feature set is empty in 1.x - carrying it through
 # would only force every member that wants to override (e.g. the EAP
 # crate, which uses `default-features = false`) to fight Cargo's
 # workspace-inheritance rules. Members specify the runtime/IO
-# features they actually need via `features = […]`.
+# features they actually need via `features = [...]`.
 tokio = { version = "1.53.3", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 metrics = { version = "0.24" }
@@ -60,7 +60,7 @@ redundant_explicit_links = "deny"
 pedantic = { level = "warn", priority = -1 }
 # Deliberate API design: public types are named after their module
 # (`server::handler::Handler`, `codec::attributes::AttributesView`,
-# `eap::method::Method`, `server::status::StatusServer`, …). The
+# `eap::method::Method`, `server::status::StatusServer`, ...). The
 # repetition aids discoverability and matches the import shape
 # downstream code is expected to use, so the lint has no actionable
 # signal at the ~50 affected sites. All other pedantic lints are
@@ -104,7 +104,7 @@ client = []
 # Memory-BIO TLS and PKI, also used by the EAP companion without RadSec I/O.
 tls = ["aws-lc-sys/ssl"]
 # Emit `tracing` spans/events around accept, decode, dispatch, reply,
-# and CoA lifecycle. Off by default — pulls in the `tracing` crate.
+# and CoA lifecycle. Off by default - pulls in the `tracing` crate.
 tracing = ["dep:tracing"]
 # Expose counters/histograms via the `metrics` facade (packets, drops,
 # dedup hits, handler latency, CoA outcomes). Off by default.
@@ -121,7 +121,7 @@ radsec = ["tls", "tokio/io-util"]
 fast-md5 = ["dep:fast-md5"]
 # Expose test helpers (notably `server::test_support::MockRequest`)
 # for downstream consumers writing unit tests against their
-# `Handler` implementations. Off by default — the helpers have no
+# `Handler` implementations. Off by default - the helpers have no
 # runtime cost but live behind a feature gate so they don't widen
 # the production surface.
 test-util = []
@@ -165,7 +165,7 @@ dict-vendor-all = [
 # Typed FreeRADIUS dictionary tables generated at build time.
 # Feature flags above forward dict-* selections to this crate.
 radius-tokio-dict = { workspace = true }
-# Core crypto bindings (HMAC-MD5, AES, RNG, …). The `ssl` feature
+# Core crypto bindings (HMAC-MD5, AES, RNG, ...). The `ssl` feature
 # is *not* enabled here; turn it on via the `radsec` cargo feature
 # when RadSec / TLS support is needed. Without `ssl`, the crypto-
 # only bindings are pre-generated and bindgen is skipped, keeping
@@ -196,7 +196,7 @@ metrics = { workspace = true, optional = true }
 # dependency adds no new crate to the graph.
 socket2 = { version = "0.6.3", features = ["all"] }
 # Raw `setsockopt` for IP_MTU_DISCOVER (Linux) / IP_DONTFRAG
-# (BSD/macOS) — socket2 doesn't expose either. Already a
+# (BSD/macOS) - socket2 doesn't expose either. Already a
 # transitive dependency of `tokio` / `socket2`, so promoting it
 # to a direct dependency adds no new crate to the graph.
 [target.'cfg(unix)'.dependencies]
@@ -205,7 +205,7 @@ libc = "0.2"
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "sync", "signal", "time", "macros", "test-util"] }
 # Benchmarks. Pulled in only for `cargo bench`; dependency-light and
-# offline (no html_reports → drops the `plotters`/`tinytemplate` tree).
+# offline (no html_reports -> drops the `plotters`/`tinytemplate` tree).
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
 # Heap profiler for the `dhat_hot_path` example. Pure Rust, no native
 # deps; only compiled into the example, never linked into the library

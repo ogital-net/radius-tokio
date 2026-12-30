@@ -11,7 +11,7 @@
 //! to inspect every allocation made during the steady-state loop.
 //!
 //! The goal is *zero* per-iteration allocations on the
-//! decode → verify → build → seal path. Anything that scales with
+//! decode -> verify -> build -> seal path. Anything that scales with
 //! `ITERS` is a regression worth investigating.
 #![allow(clippy::cast_possible_truncation)]
 use radius_tokio::header::{Code, Header};
@@ -71,7 +71,7 @@ fn build_reply(ident: u8) -> Reply {
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "owned".into());
 
-    // Build the test datagram outside the profiled region — we only
+    // Build the test datagram outside the profiled region - we only
     // care about per-packet allocations on the hot path itself.
     let datagram = build_access_request();
 
@@ -134,6 +134,6 @@ fn main() {
         }
     }
 
-    // Touch `sink` so the optimiser can't delete the loop body.
+    // Touch `sink` so the optimizer can't delete the loop body.
     println!("mode: {mode}, iterations: {ITERS}, byte-sum sink: {sink}");
 }

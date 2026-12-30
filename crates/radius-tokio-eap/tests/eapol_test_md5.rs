@@ -8,9 +8,9 @@
 //! What we assert:
 //!
 //! * The handler's auto-allocated 16-byte `State` cookie
-//!   (RFC 2865 §5.24) round-trips between Access-Challenge and the
+//!   (RFC 2865 section 5.24) round-trips between Access-Challenge and the
 //!   follow-up Access-Request.
-//! * `EAP-Message` reassembly (RFC 3579 §3.1) carries the
+//! * `EAP-Message` reassembly (RFC 3579 section 3.1) carries the
 //!   MD5-Challenge / MD5-Response across the exchange.
 //! * Every reply carries a correctly-keyed `Message-Authenticator`
 //!   that `eapol_test` validates per RFC 3579 / RFC 9716.
@@ -18,12 +18,8 @@
 //!   `EAP authentication completed successfully`.
 //!
 //! Skipped with a printed notice on hosts that don't have
-//! `eapol_test` on `PATH`.
-//!
-//! Compared to the hand-rolled state machine that used to live in
-//! `radius-tokio`'s test suite, this version is intentionally
-//! tiny: the factory + handler do all the EAP plumbing, so the
-//! test only wires the listener and shells out to the supplicant.
+//! `eapol_test` on `PATH`. The factory and handler own the EAP
+//! exchange; the test wires the listener and runs the supplicant.
 
 #![cfg(feature = "eap-md5")]
 
@@ -103,7 +99,7 @@ async fn eapol_test_md5_succeeds() {
 
         let output = Command::new("eapol_test")
             // -n: don't expect MPPE keys (EAP-MD5 derives none)
-            // -t 5: short timeout — the conversation is local
+            // -t 5: short timeout - the conversation is local
             // -r 0: don't re-authenticate
             .args([
                 "-c",

@@ -1,4 +1,4 @@
-//! Message-Authenticator (RFC 3579 §3.2; attribute type 80) helpers.
+//! Message-Authenticator (RFC 3579 section 3.2; attribute type 80) helpers.
 //!
 //! # Wire format
 //!
@@ -17,14 +17,12 @@
 //!
 //! # Why we always emit it on replies
 //!
-//! Historically the Message-Authenticator was only mandated for
-//! Access-Request packets carrying EAP and for Status-Server
-//! exchanges. This crate makes it mandatory on every reply we encode
-//! (Access-Accept/Reject/Challenge, Accounting-Response, CoA-ACK/NAK,
-//! Disconnect-ACK/NAK). The reasoning:
+//! This crate makes Message-Authenticator mandatory on every reply it
+//! encodes (Access-Accept/Reject/Challenge, Accounting-Response,
+//! CoA-ACK/NAK, Disconnect-ACK/NAK). The reasoning:
 //!
 //! * It binds the response to the shared secret using HMAC, not just
-//!   MD5(packet || secret) — defeating the `BlastRADIUS` class of
+//!   MD5(packet || secret) - defeating the `BlastRADIUS` class of
 //!   collision attacks (CVE-2024-3596).
 //! * It is forward-compatible with the deprecation timeline laid out
 //!   in `draft-ietf-radext-deprecating-radius`, which moves toward
@@ -46,7 +44,7 @@ use crate::crypto::hmac_md5::HmacMd5;
 
 use super::header::MIN_PACKET_LEN;
 
-/// RADIUS attribute type for Message-Authenticator (RFC 3579 §3.2).
+/// RADIUS attribute type for Message-Authenticator (RFC 3579 section 3.2).
 pub const TYPE: u8 = 80;
 
 /// Wire length byte: 2-byte TLV header + 16-byte HMAC-MD5 tag.
@@ -66,29 +64,25 @@ pub enum Verification {
     /// Attribute present and the HMAC matched.
     Valid,
     /// Attribute present and the HMAC did not match. The packet must
-    /// be silently discarded (RFC 3579 §3.2).
+    /// be silently discarded (RFC 3579 section 3.2).
     Invalid,
 }
 
-/// Locate the Message-Authenticator attribute in the attribute region.
+/// Locates the `Message-Authenticator` attribute in the attribute region.
 ///
 /// Returns the byte offset of the attribute's *value* (the 16-byte
-/// HMAC tag) within the original packet — i.e., suitable for indexing
-/// `packet`, not the attribute region — or `None` if no
-/// well-formed Message-Authenticator slot is present.
+/// HMAC tag) within the original packet, or `None` if no
+/// well-formed `Message-Authenticator` slot is present.
 ///
-/// The walk halts on the first malformed slot, just like
+/// The walk halts on the first malformed slot, matching
 /// [`super::attributes::iter`]; a corrupt earlier attribute hides any
-/// later Message-Authenticator from view.
+/// later `Message-Authenticator` from view.
 ///
 /// # Duplicates
 ///
-/// RFC 3579 §3.2 implicitly allows only one Message-Authenticator per
+/// RFC 3579 section 3.2 allows at most one `Message-Authenticator` per
 /// packet. This helper returns the *first* offset and ignores any
-/// duplicates; the higher-level [`verify`] uses
-/// [`count_value_offsets`] to reject packets that carry more than
-/// one slot, matching the fail-closed policy `FreeRADIUS` adopted in
-/// response to `BlastRADIUS` (CVE-2024-3596) follow-on hardening.
+/// duplicates; [`verify`] rejects packets carrying more than one slot.
 #[must_use]
 pub fn find_value_offset(packet: &[u8]) -> Option<usize> {
     if packet.len() < MIN_PACKET_LEN {
@@ -112,7 +106,7 @@ pub fn find_value_offset(packet: &[u8]) -> Option<usize> {
     None
 }
 
-/// Count the number of Message-Authenticator slots in the packet.
+/// Counts the number of Message-Authenticator slots in `packet`.
 ///
 /// Used by [`verify`] to enforce the "at most one" policy. Stops
 /// counting at the first malformed slot, mirroring
@@ -141,16 +135,14 @@ pub fn count_value_offsets(packet: &[u8]) -> usize {
     count
 }
 
-/// Compute the Message-Authenticator HMAC over `packet`.
+/// Computes the `Message-Authenticator` HMAC over `packet`.
 ///
 /// The packet's Length field must already reflect its final size. Any
-/// existing Message-Authenticator slot is treated as if its value were
-/// zeroed; bytes `4..20` are replaced by `request_authenticator` for
-/// the duration of the hash.
+/// existing `Message-Authenticator` slot is treated as zeroed; bytes
+/// `4..20` are replaced by `request_authenticator` for the hash.
 ///
-/// Returns the 16-byte tag. Callers patch it into the slot themselves
-/// via [`patch`] (encode path) or compare it with [`verify`] (receive
-/// path).
+/// Returns the 16-byte tag. Callers patch it into the slot via [`patch`]
+/// or compare it with [`verify`].
 #[must_use]
 pub fn compute(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) -> [u8; 16] {
     debug_assert!(packet.len() >= MIN_PACKET_LEN);
@@ -189,20 +181,17 @@ pub fn compute(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) -
     hmac.finalize()
 }
 
-/// Verify the Message-Authenticator on `packet`, if present.
+/// Verifies the `Message-Authenticator` on `packet`, if present.
 ///
-/// `request_authenticator` is the value to substitute into the
-/// `4..20` byte range during the hash. For inbound requests this is
-/// the Authenticator field as-received (`packet[4..20]`); for inbound
+/// `request_authenticator` is the value substituted into bytes
+/// `4..20` during the hash. For inbound requests this is the
+/// Authenticator field as received (`packet[4..20]`); for inbound
 /// replies it is the matching request's Authenticator.
 ///
-/// A packet carrying more than one Message-Authenticator attribute
-/// is rejected as [`Verification::Invalid`]. RFC 3579 §3.2 defines
-/// the attribute as singular, and tolerating duplicates would let a
-/// peer pad in a valid tag plus an arbitrary second slot whose
-/// presence might confuse downstream attribute scanners.
-/// Malformed attributes, including incorrectly sized Message-Authenticator
-/// values, are also rejected rather than treated as absent.
+/// Packets carrying more than one `Message-Authenticator` attribute
+/// are rejected as [`Verification::Invalid`]. Malformed attributes,
+/// including incorrectly sized `Message-Authenticator` values, are
+/// also rejected rather than treated as absent.
 #[must_use]
 pub fn verify(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) -> Verification {
     if packet.len() < MIN_PACKET_LEN {
@@ -233,17 +222,15 @@ pub fn verify(packet: &[u8], request_authenticator: &[u8; 16], secret: &[u8]) ->
     }
 }
 
-/// Append a zeroed Message-Authenticator slot to `packet` (the
-/// encoder's first step). Returns the absolute offset of the value
-/// field for [`patch`].
+/// Appends a zeroed `Message-Authenticator` slot to `buf` and returns
+/// the absolute offset of the value field for [`patch`].
 ///
-/// The packet's Length field is *not* updated here — the encoder does
-/// that once all attributes are in place.
+/// The packet's Length field is not updated here.
 ///
 /// # Errors
 ///
 /// Returns [`super::CodecError::PacketTooLarge`] if the slot would
-/// push the packet past the 4 096-byte cap.
+/// push the packet past the 4,096-byte cap.
 pub fn append_zeroed_slot(buf: &mut super::PacketBuffer) -> Result<usize, super::CodecError> {
     // Offset of the value bytes once `add_attribute` is done:
     // current end + 2 (TLV header).
@@ -252,7 +239,7 @@ pub fn append_zeroed_slot(buf: &mut super::PacketBuffer) -> Result<usize, super:
     Ok(value_offset)
 }
 
-/// Overwrite the 16-byte HMAC tag at `value_offset` with `tag`.
+/// Overwrites the 16-byte HMAC tag at `value_offset` with `tag`.
 pub fn patch(buf: &mut super::PacketBuffer, value_offset: usize, tag: &[u8; VALUE_LEN]) {
     let attrs = buf.attributes_mut();
     let local = value_offset - MIN_PACKET_LEN;
@@ -328,7 +315,7 @@ mod tests {
 
     #[test]
     fn find_offset_returns_none_for_short_packet() {
-        // Below the 20-byte header floor — both walkers must bail.
+        // Below the 20-byte header floor - both walkers must bail.
         assert_eq!(find_value_offset(&[1u8, 2, 3]), None);
         assert_eq!(count_value_offsets(&[1u8, 2, 3]), 0);
     }
@@ -345,7 +332,7 @@ mod tests {
 
     #[test]
     fn find_offset_returns_none_for_attribute_with_bogus_length() {
-        // 20-byte header + (type=80, len=1) — len < 2 is malformed.
+        // 20-byte header + (type=80, len=1) - len < 2 is malformed.
         let mut pkt = vec![0u8; MIN_PACKET_LEN];
         pkt.extend_from_slice(&[TYPE, 1, 0xaa]);
         assert_eq!(find_value_offset(&pkt), None);
@@ -360,7 +347,7 @@ mod tests {
     #[test]
     fn compute_tolerates_malformed_attribute_tail() {
         // `compute` must never panic on a malformed trailing
-        // attribute — it folds the leftover bytes into the HMAC and
+        // attribute - it folds the leftover bytes into the HMAC and
         // breaks out of the loop. We don't assert the resulting
         // tag (it's not security-meaningful for malformed input),
         // only that the function returns a value of the right shape.
@@ -371,7 +358,7 @@ mod tests {
         assert_eq!(tag.len(), VALUE_LEN);
 
         // Same shape, but a length byte that claims more than
-        // remains in the buffer — exercises the second short-circuit.
+        // remains in the buffer - exercises the second short-circuit.
         let mut pkt2 = vec![0u8; MIN_PACKET_LEN];
         pkt2[0] = 1;
         pkt2.extend_from_slice(&[80, 0xff]);

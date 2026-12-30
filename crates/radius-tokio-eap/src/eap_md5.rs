@@ -1,4 +1,4 @@
-//! EAP-MD5-Challenge server state machine (RFC 3748 §5.4).
+//! EAP-MD5-Challenge server state machine (RFC 3748 section 5.4).
 //!
 //! EAP-MD5 is a bare, untunneled EAP method that piggybacks the PPP
 //! CHAP algorithm of RFC 1994: the peer's response is
@@ -34,8 +34,8 @@
 //! # State machine
 //!
 //! ```text
-//!   Init ── start() ──▶ EAP-Request/MD5-Challenge(challenge)
-//!         ◀── EAP-Response/MD5-Challenge(response) ──
+//!   Init -- start() --> EAP-Request/MD5-Challenge(challenge)
+//!         <-- EAP-Response/MD5-Challenge(response) --
 //!   Done(Success/Failure)
 //! ```
 //!
@@ -66,20 +66,13 @@ use crate::Error;
 ///
 /// Most implementations only need `username`; `outer` exposes
 /// the outer RADIUS request (NAS metadata, vendor attributes,
-/// …) for stores that key off it.
+/// ...) for stores that key off it.
 pub trait Credentials: Send + Sync + 'static {
-    /// Resolve `username` to the cleartext password used to
-    /// derive the expected response. Returns `None` for an
-    /// unknown user.
+    /// Resolves `username` to the cleartext password used to derive the
+    /// expected response, or returns `None` for an unknown user.
     ///
-    /// EAP-MD5 has no on-wire hashed form (RFC 3748 §5.4), so
-    /// the returned bytes are always cleartext — analogous to
-    /// [`mschapv2::CredentialSecret::Cleartext`](crate::mschapv2::CredentialSecret::Cleartext),
-    /// just without the enum wrapper.
-    ///
-    /// The returned future is `Send` so the EAP driver can `.await`
-    /// it across runtime boundaries (e.g. while talking to a
-    /// database or LDAP backend).
+    /// EAP-MD5 has no on-wire hashed form (RFC 3748 section 5.4), so the
+    /// returned bytes are always cleartext.
     fn lookup<'a>(
         &'a self,
         outer: &'a Outer<'a>,
@@ -96,8 +89,8 @@ pub struct StaticCredentials {
 }
 
 impl StaticCredentials {
-    /// Build a store that returns `password` for the single user
-    /// `username` and `None` for everyone else.
+    /// Creates a store returning `password` for `username` and `None` for all
+    /// other users.
     #[must_use]
     pub fn cleartext(username: impl Into<Vec<u8>>, password: impl Into<Vec<u8>>) -> Self {
         Self {
@@ -146,8 +139,10 @@ pub struct EapMd5<C: Credentials> {
 }
 
 impl<C: Credentials> EapMd5<C> {
-    /// Build a fresh per-session state machine. The peer identity
-    /// is recorded later via [`EapMethod::notify_peer_identity`].
+    /// Creates a fresh per-session state machine.
+    ///
+    /// The peer identity is recorded later via
+    /// [`EapMethod::notify_peer_identity`].
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self {
@@ -249,7 +244,7 @@ pub struct EapMd5Factory<C: Credentials> {
 }
 
 impl<C: Credentials> EapMd5Factory<C> {
-    /// Build a factory against the supplied credential store.
+    /// Creates a factory backed by `creds`.
     #[must_use]
     pub fn new(creds: Arc<C>) -> Self {
         Self { creds }
@@ -264,7 +259,7 @@ impl<C: Credentials> MethodFactory for EapMd5Factory<C> {
     }
 }
 
-// ── Wire codec helpers ───────────────────────────────────────────────────
+// -- Wire codec helpers ---------------------------------------------------
 
 /// Build the EAP-Request/MD5-Challenge type-data:
 /// `Value-Size(1)=16 || Value(16)` (no `Name`).

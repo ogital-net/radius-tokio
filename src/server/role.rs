@@ -7,7 +7,7 @@
 //!    immediately after the header parse and decides whether the
 //!    inbound code is legal on this listener. Mismatched codes are
 //!    dropped (UDP) or close the session (`RadSec`) before any
-//!    cryptographic work — matches the per-socket type filter every
+//!    cryptographic work - matches the per-socket type filter every
 //!    production RADIUS server applies (FreeRADIUS' `Invalid packet
 //!    code N sent to socket type auth`, `radsecproxy`'s separate
 //!    `listenUDP` / `listenAccountingUDP` accept paths).
@@ -15,7 +15,7 @@
 //!    tells the built-in [`status`](super::status) responder which
 //!    code to return for an RFC 5997 probe.
 //!
-//! The role is **not** inferred from the bound port number — port
+//! The role is **not** inferred from the bound port number - port
 //! 1812/1813 is RFC convention, not guarantee, and operators
 //! routinely bind to non-standard ports.
 
@@ -41,7 +41,7 @@ pub enum ListenerRole {
     /// knows how to dispatch. Default for
     /// `ServerBuilder::listen_radsec` (with the `radsec` feature),
     /// which runs a single TLS connection on port 2083 carrying
-    /// auth, accounting, and CoA traffic interleaved — matches the
+    /// auth, accounting, and CoA traffic interleaved - matches the
     /// `radsecproxy` and FreeRADIUS `proto_radius_tcp` posture.
     /// Status-Server probes are answered with `Access-Accept` (the
     /// conventional default when the probe can't be attributed to
@@ -50,8 +50,8 @@ pub enum ListenerRole {
 }
 
 impl ListenerRole {
-    /// Reply code this role emits in response to a Status-Server
-    /// (RFC 5997 §6).
+    /// Returns the reply code emitted for a `Status-Server` probe
+    /// (RFC 5997 section 6).
     #[must_use]
     pub fn status_reply_code(self) -> Code {
         match self {
@@ -60,25 +60,18 @@ impl ListenerRole {
         }
     }
 
-    /// Whether `code` is permitted to be processed on a listener of
-    /// this role.
+    /// Returns `true` if `code` is permitted on a listener with this role.
     ///
-    /// The library applies this filter immediately after header
-    /// parse and drops any mismatched packet before authenticator
-    /// validation, dedup, or handler dispatch. Prevents a
-    /// misconfigured NAS — or a confused unified handler — from
-    /// quietly processing an Accounting-Request on an auth socket
-    /// and vice versa.
+    /// Applied immediately after header parse so mismatched packets are
+    /// dropped before authenticator validation, dedup, or handler dispatch.
     ///
-    /// Status-Server (RFC 5997, code 12) is accepted on **every**
-    /// role: it is defined to be sent to either port and the reply
-    /// code is derived from the role.
+    /// `Status-Server` (RFC 5997, code 12) is accepted on every role.
     ///
-    /// | Role  | Accepted codes                                       |
-    /// |-------|------------------------------------------------------|
-    /// | `Auth` | `Access-Request` (1), `Status-Server` (12)          |
-    /// | `Acct` | `Accounting-Request` (4), `Status-Server` (12)      |
-    /// | `Any`  | every request code the library dispatches           |
+    /// | Role   | Accepted codes                                   |
+    /// |--------|--------------------------------------------------|
+    /// | `Auth` | `Access-Request` (1), `Status-Server` (12)       |
+    /// | `Acct` | `Accounting-Request` (4), `Status-Server` (12)   |
+    /// | `Any`  | every request code the library dispatches        |
     #[must_use]
     pub fn accepts(self, code: Code) -> bool {
         if code == Code::STATUS_SERVER {
@@ -135,7 +128,7 @@ mod tests {
 
         // Any (RadSec default): every request code, plus
         // Status-Server. Reply / response codes are still rejected
-        // — only request-shaped packets traverse the dispatch path.
+        // - only request-shaped packets traverse the dispatch path.
         assert!(ListenerRole::Any.accepts(Code::ACCESS_REQUEST));
         assert!(ListenerRole::Any.accepts(Code::ACCOUNTING_REQUEST));
         assert!(ListenerRole::Any.accepts(Code::COA_REQUEST));

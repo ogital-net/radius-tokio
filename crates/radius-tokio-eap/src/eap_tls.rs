@@ -1,24 +1,24 @@
 //! EAP-TLS (RFC 5216, with TLS 1.3 awareness per RFC 9190) state
 //! machine.
 //!
-//! EAP-TLS is the simplest of the TLS-tunnelled EAP methods: the
+//! EAP-TLS is the simplest of the TLS-tunneled EAP methods: the
 //! TLS handshake itself *is* the authentication. The peer presents
 //! a client certificate which the server validates against a
 //! configured CA; on success both sides export 64 + 64 bytes of
-//! MSK / EMSK keying material via RFC 5705 / RFC 8446 §7.5 with a
+//! MSK / EMSK keying material via RFC 5705 / RFC 8446 section 7.5 with a
 //! method-specific label and a successful authentication is
-//! signalled to the NAS via `EAP-Success` plus MS-MPPE keys
-//! (RFC 2548 §2.4 / RFC 3580 §3.16).
+//! signaled to the NAS via `EAP-Success` plus MS-MPPE keys
+//! (RFC 2548 section 2.4 / RFC 3580 section 3.16).
 //!
 //! # State machine
 //!
 //! ```text
-//!   Start ── EAP-Request(Flags=S, no payload) ──▶ peer
-//!   Handshaking ◀─ EAP-Response(TLS bytes, possibly fragmented) ──
+//!   Start -- EAP-Request(Flags=S, no payload) --> peer
+//!   Handshaking <- EAP-Response(TLS bytes, possibly fragmented) --
 //!   (drive `TlsConnection::process` while there are bytes both ways)
-//!   ── EAP-Request(TLS bytes, possibly fragmented) ──▶ peer
-//!   …
-//!   Established ── peer sends empty ACK ─▶ Success { msk, emsk }
+//!   -- EAP-Request(TLS bytes, possibly fragmented) --> peer
+//!   ...
+//!   Established -- peer sends empty ACK -> Success { msk, emsk }
 //! ```
 //!
 //! Fragmentation, handshake driving, ciphertext buffering, and
@@ -27,11 +27,11 @@
 //!
 //! # Keying material
 //!
-//! Per RFC 5216 §2.3, the MSK on a TLS 1.2 connection is derived
+//! Per RFC 5216 section 2.3, the MSK on a TLS 1.2 connection is derived
 //! with the exporter label `"client EAP encryption"`. On TLS 1.3
-//! (RFC 9190 §2.3) the label changes to
+//! (RFC 9190 section 2.3) the label changes to
 //! `"EXPORTER_EAP_TLS_Key_Material"` with the one-byte context `0x0D`,
-//! and per RFC 9190 §2.5 the
+//! and per RFC 9190 section 2.5 the
 //! server must additionally send a one-byte (0x00) protected
 //! "commitment" record over the established TLS session *before*
 //! the EAP-Success / MS-MPPE-Keys land in the Access-Accept. The
@@ -56,9 +56,9 @@ use crate::Error;
 
 pub use crate::tls_tunnel::{DEFAULT_FRAME_MTU, EMSK_LEN, MSK_LEN};
 
-/// TLS exporter label for EAP-TLS over TLS 1.2 (RFC 5216 §2.3).
+/// TLS exporter label for EAP-TLS over TLS 1.2 (RFC 5216 section 2.3).
 pub const LABEL_TLS12: &str = "client EAP encryption";
-/// TLS exporter label for EAP-TLS over TLS 1.3 (RFC 9190 §2.3).
+/// TLS exporter label for EAP-TLS over TLS 1.3 (RFC 9190 section 2.3).
 pub const LABEL_TLS13: &str = "EXPORTER_EAP_TLS_Key_Material";
 
 /// Per-session EAP-TLS state machine.
@@ -78,9 +78,9 @@ enum State {
 }
 
 impl EapTls {
-    /// Build a fresh state machine bound to `ctx`. The handshake
-    /// has not started yet; call [`EapMethod::start`] to emit the
-    /// initial `Start` frame.
+    /// Creates a fresh state machine bound to `ctx`.
+    ///
+    /// Call [`EapMethod::start`] to emit the initial `Start` frame.
     ///
     /// # Errors
     ///
@@ -98,19 +98,21 @@ impl EapTls {
         })
     }
 
-    /// Override the default outbound fragmentation budget.
+    /// Overrides the default outbound fragmentation budget.
     ///
     /// # Panics
     ///
-    /// Panics if `mtu == 0` — fragmentation can't progress.
+    /// Panics if `mtu == 0`.
     #[must_use]
     pub fn with_frame_mtu(mut self, mtu: usize) -> Self {
         self.tunnel.set_frame_mtu(mtu);
         self
     }
 
-    /// Borrow the underlying TLS connection. Useful for inspecting
-    /// the peer certificate after `MethodOutcome::Success`.
+    /// Returns a reference to the underlying [`TlsConnection`].
+    ///
+    /// Useful for inspecting the peer certificate after
+    /// [`MethodOutcome::Success`].
     #[must_use]
     pub fn tls(&self) -> &TlsConnection {
         self.tunnel.tls()
@@ -119,8 +121,8 @@ impl EapTls {
     fn export_msk_emsk(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
         // Pick the exporter label corresponding to the negotiated
         // record-layer version:
-        // * TLS 1.2 → RFC 5216 §2.3: "client EAP encryption".
-        // * TLS 1.3 → RFC 9190 §2.3: "EXPORTER_EAP_TLS_Key_Material".
+        // * TLS 1.2 -> RFC 5216 section 2.3: "client EAP encryption".
+        // * TLS 1.3 -> RFC 9190 section 2.3: "EXPORTER_EAP_TLS_Key_Material".
         if self.tunnel.tls().is_tls13() {
             self.tunnel.export_msk_emsk(LABEL_TLS13, Some(&[0x0d]))
         } else {
@@ -233,7 +235,7 @@ pub struct EapTlsFactory {
 }
 
 impl EapTlsFactory {
-    /// Build a factory bound to `ctx`. Uses [`DEFAULT_FRAME_MTU`].
+    /// Creates a factory bound to `ctx` using [`DEFAULT_FRAME_MTU`].
     #[must_use]
     pub fn new(ctx: Arc<TlsContext>) -> Self {
         Self {
@@ -242,8 +244,8 @@ impl EapTlsFactory {
         }
     }
 
-    /// Override the outbound fragmentation budget for every session
-    /// created by this factory.
+    /// Overrides the outbound fragmentation budget for every session created
+    /// by this factory.
     ///
     /// # Panics
     ///

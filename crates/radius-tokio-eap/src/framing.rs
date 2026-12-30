@@ -1,11 +1,11 @@
 //! TLS-EAP frame parse / encode and the inbound-reassembly buffer.
 //!
-//! All three TLS-tunnelled EAP methods (EAP-TLS, PEAP, EAP-TTLS)
-//! wrap their TLS record stream in the same envelope —
+//! All three TLS-tunneled EAP methods (EAP-TLS, PEAP, EAP-TTLS)
+//! wrap their TLS record stream in the same envelope -
 //! the only delta is the EAP `Type` byte (13, 25, 21
 //! respectively). This module owns that shared wire shape.
 //!
-//! # Wire layout (RFC 5216 §3.1, mirrored by 5281/4851 and updated
+//! # Wire layout (RFC 5216 section 3.1, mirrored by 5281/4851 and updated
 //! by RFC 9190 for TLS 1.3)
 //!
 //! ```text
@@ -20,30 +20,30 @@
 //! +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
 //! ```
 //!
-//! * **L** — Length included. When set, the next 4 bytes are the
+//! * **L** - Length included. When set, the next 4 bytes are the
 //!   total TLS-message length (the sum across all fragments).
 //!   MUST be set on the first fragment of a multi-fragment message
-//!   and MUST NOT be set on subsequent fragments (RFC 5216 §3.2).
+//!   and MUST NOT be set on subsequent fragments (RFC 5216 section 3.2).
 //!   May be unset on an unfragmented message; setting it on an
 //!   unfragmented message is legal but redundant.
-//! * **M** — More fragments. Set on every fragment except the last
+//! * **M** - More fragments. Set on every fragment except the last
 //!   of a multi-fragment message. The peer responds to an M=1
 //!   fragment with an empty (zero-byte TLS Data) acknowledgement.
-//! * **S** — Start. Set on the very first packet of an EAP-TLS
+//! * **S** - Start. Set on the very first packet of an EAP-TLS
 //!   session (the server's "EAP-TLS Start"). PEAP/TTLS reuse
 //!   this bit identically. Bytes-data is empty on a Start.
-//! * **R** — Reserved (five bits, RFC 5216 §3.1) / Version (three
+//! * **R** - Reserved (five bits, RFC 5216 section 3.1) / Version (three
 //!   bits for PEAP). We treat them as opaque "reserved" bytes and
-//!   surface them verbatim — method drivers that care about
+//!   surface them verbatim - method drivers that care about
 //!   version bits can mask them out of [`Flags::reserved_bits`].
 //!
 //! # Module split
 //!
-//! * [`Flags`] / [`Frame`] / [`encode`] — pure parse / encode of a
+//! * [`Flags`] / [`Frame`] / [`encode`] - pure parse / encode of a
 //!   single TLS-EAP frame (one EAP packet's worth of bytes).
-//! * [`Reassembler`] — accumulate inbound fragments into a complete
+//! * [`Reassembler`] - accumulate inbound fragments into a complete
 //!   TLS message, validating the L-bit invariants as it goes.
-//! * [`Fragmenter`] — chunk an outbound TLS message into the
+//! * [`Fragmenter`] - chunk an outbound TLS message into the
 //!   correct sequence of frames given a per-frame MTU.
 
 use crate::Error;
@@ -56,47 +56,48 @@ use crate::Error;
 pub struct Flags(u8);
 
 impl Flags {
-    /// Bit 7 — Length included.
+    /// Bit 7 - Length included.
     pub const L: u8 = 0b1000_0000;
-    /// Bit 6 — More fragments.
+    /// Bit 6 - More fragments.
     pub const M: u8 = 0b0100_0000;
-    /// Bit 5 — Start.
+    /// Bit 5 - Start.
     pub const S: u8 = 0b0010_0000;
 
-    /// Wrap a raw flags byte.
+    /// Wraps a raw flags byte.
     #[must_use]
     pub const fn from_byte(b: u8) -> Self {
         Self(b)
     }
 
-    /// Unwrap to the raw flags byte (handy for tracing / tests).
+    /// Returns the raw flags byte.
     #[must_use]
     pub const fn to_byte(self) -> u8 {
         self.0
     }
 
-    /// `true` if the L bit is set (a 4-byte total-length field
+    /// Returns `true` if the L bit is set (a 4-byte total-length field
     /// follows immediately).
     #[must_use]
     pub const fn length_included(self) -> bool {
         self.0 & Self::L != 0
     }
 
-    /// `true` if the M bit is set (this is not the last fragment).
+    /// Returns `true` if the M bit is set (more fragments follow).
     #[must_use]
     pub const fn more_fragments(self) -> bool {
         self.0 & Self::M != 0
     }
 
-    /// `true` if the S bit is set (this is an EAP-TLS "Start").
+    /// Returns `true` if the S bit is set (EAP-TLS Start).
     #[must_use]
     pub const fn start(self) -> bool {
         self.0 & Self::S != 0
     }
 
-    /// The low 5 bits, preserved verbatim. PEAP uses the lowest 3
-    /// as a version number (RFC 7170 §3.2 / `PEAPv2` draft);
-    /// EAP-TLS / TTLS treat them as RFC-mandated zeros.
+    /// Returns the low 5 reserved bits verbatim.
+    ///
+    /// PEAP uses the lowest 3 bits as a version number (RFC 7170 section 3.2);
+    /// EAP-TLS and TTLS treat them as zero.
     #[must_use]
     pub const fn reserved_bits(self) -> u8 {
         self.0 & 0b0001_1111
@@ -119,7 +120,7 @@ impl std::fmt::Display for Flags {
 /// Borrowed view of a single decoded TLS-EAP frame.
 ///
 /// `payload` is the TLS-data slice with the Flags / Length header
-/// stripped — feed it straight into
+/// stripped - feed it straight into
 /// [`Reassembler::push`] or, if you already know it's an unfragmented
 /// message, into `TlsConnection::feed_input`.
 #[derive(Debug, Clone, Copy)]
@@ -134,17 +135,16 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    /// Parse a TLS-EAP frame out of the EAP Type-Data slice.
+    /// Parses a TLS-EAP frame from an EAP Type-Data slice.
     ///
-    /// `type_data` is the payload of an EAP packet whose Type byte
-    /// is one of {13, 21, 25, 43} — i.e. what
-    /// [`radius_tokio::eap::Packet::type_data`] returns.
+    /// `type_data` is the payload of an EAP packet with Type in `{13, 21, 25,
+    /// 43}`, as returned by [`radius_tokio::eap::Packet::type_data`].
     ///
     /// # Errors
     ///
-    /// - [`Error::Framing`] when `type_data` is shorter than the
-    ///   1-byte Flags header, or shorter than the 5-byte
-    ///   Flags+Length prefix when the L bit is set.
+    /// Returns [`Error::Framing`] if `type_data` is shorter than the 1-byte
+    /// Flags header, or shorter than the 5-byte Flags + Length prefix when
+    /// the L bit is set.
     pub fn parse(type_data: &'a [u8]) -> Result<Self, Error> {
         let (&flags_byte, rest) = type_data
             .split_first()
@@ -171,14 +171,8 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// Append an encoded TLS-EAP frame (Flags + optional Length +
-/// payload) to `out`.
-///
-/// Returns the number of bytes appended. Pair the resulting buffer
-/// with [`radius_tokio::eap::write_request`] to wrap it in an
-/// EAP-Request packet and then with
-/// [`radius_tokio::Reply::add_eap_message`] to fragment that into
-/// `EAP-Message` attributes on the RADIUS reply.
+/// Appends an encoded TLS-EAP frame (Flags, optional Length, and payload) to
+/// `out` and returns the number of bytes written.
 pub fn encode(out: &mut Vec<u8>, flags: Flags, total_length: Option<u32>, payload: &[u8]) -> usize {
     let start = out.len();
     let final_flags = if total_length.is_some() {
@@ -201,7 +195,7 @@ pub fn encode(out: &mut Vec<u8>, flags: Flags, total_length: Option<u32>, payloa
 /// accumulated bytes via [`Reassembler::take`] and hand them to
 /// `TlsConnection::feed_input`.
 ///
-/// Validates RFC 5216 §3.2 invariants as it goes:
+/// Validates RFC 5216 section 3.2 invariants as it goes:
 /// * First fragment of a multi-part message MUST set the L bit.
 /// * Subsequent fragments MUST NOT set L.
 /// * Total accumulated bytes MUST NOT exceed the L-bit length.
@@ -230,14 +224,15 @@ impl Reassembler {
     /// Default `max_total_length` cap. 64 KiB.
     pub const DEFAULT_MAX_TOTAL_LENGTH: u32 = 64 * 1024;
 
-    /// Fresh reassembler with the default 64 KiB cap.
+    /// Creates a reassembler with the default 64 KiB cap.
     #[must_use]
     pub fn new() -> Self {
         Self::with_max_total_length(Self::DEFAULT_MAX_TOTAL_LENGTH)
     }
 
-    /// Reassembler with a caller-chosen cap on `total_length`.
-    /// Bytes beyond this cap surface as
+    /// Creates a reassembler with a custom cap on `total_length`.
+    ///
+    /// Messages exceeding `max_total_length` fail with
     /// [`Error::ReassemblyOverflow`].
     #[must_use]
     pub fn with_max_total_length(max_total_length: u32) -> Self {
@@ -249,30 +244,29 @@ impl Reassembler {
         }
     }
 
-    /// Discard the in-progress message. Called between TLS records
-    /// when the method driver is about to start receiving a new one.
+    /// Discards the in-progress message and resets reassembly state.
     pub fn reset(&mut self) {
         self.buf.clear();
         self.expected = None;
         self.single_fragment_complete = false;
     }
 
-    /// `true` once the buffered bytes equal the L-bit length (or
-    /// once a single-fragment message with no M bit was pushed).
+    /// Returns `true` if a complete message has been reassembled.
     #[must_use]
     pub fn is_complete(&self) -> bool {
         match self.expected {
             Some(n) => self.buf.len() as u64 == u64::from(n),
-            // Single-fragment, L-bit-absent path: complete iff we
+            // Single-fragment, L-bit-absent path: complete if we
             // have any bytes at all and the last `push` cleared M.
             None => !self.buf.is_empty() && self.single_fragment_complete,
         }
     }
 
-    /// Take the reassembled bytes, leaving the reassembler ready
-    /// for the next message. Returns an empty vec if reassembly is
-    /// not yet complete (callers should check
-    /// [`Self::is_complete`] first).
+    /// Takes the reassembled bytes and resets the reassembler for the next
+    /// message.
+    ///
+    /// Returns an empty `Vec` if reassembly is not yet complete; check
+    /// [`Self::is_complete`] first.
     #[must_use]
     pub fn take(&mut self) -> Vec<u8> {
         let out = std::mem::take(&mut self.buf);
@@ -281,41 +275,36 @@ impl Reassembler {
         out
     }
 
-    /// How many bytes have been buffered so far.
+    /// Returns the number of bytes buffered so far.
     #[must_use]
     pub fn buffered(&self) -> usize {
         self.buf.len()
     }
 
-    /// The total length advertised by the L-bit fragment, if seen.
+    /// Returns the total length advertised by the L-bit fragment, if seen.
     #[must_use]
     pub fn expected_length(&self) -> Option<u32> {
         self.expected
     }
 
-    /// Absorb one frame's payload, returning whether the message
-    /// is now complete.
+    /// Absorbs one frame's payload and returns whether the message is now
+    /// complete.
     ///
-    /// `frame` is what [`Frame::parse`] produced for the current
-    /// EAP-Message reassembly. The reassembler:
-    /// 1. Validates L/M invariants against its prior state.
-    /// 2. Appends `frame.payload` to the internal buffer.
-    /// 3. Returns `Ok(true)` iff the message is now complete.
+    /// Validates L/M invariants against prior state, appends `frame.payload`,
+    /// and returns `Ok(true)` if the message is complete.
     ///
     /// # Errors
     ///
     /// - [`Error::Framing`] for L-bit invariant violations.
     /// - [`Error::MissingTotalLength`] when the first fragment of a
     ///   multi-part message (M=1) omits the L bit.
-    /// - [`Error::ReassemblyOverflow`] when the buffered length
-    ///   would exceed the advertised total or the configured cap.
+    /// - [`Error::ReassemblyOverflow`] when the buffered length would exceed
+    ///   the advertised total or the configured cap.
     ///
     /// # Panics
     ///
-    /// Panics if a frame reports `length_included()` but no
-    /// `total_length` value — an invariant upheld by
-    /// [`Frame::parse`], so this only triggers on a hand-built
-    /// `Frame` that violates it.
+    /// Panics if a hand-built [`Frame`] reports `length_included()` with
+    /// `total_length == None`.
     pub fn push(&mut self, frame: &Frame<'_>) -> Result<bool, Error> {
         let already = self.expected.is_some() || !self.buf.is_empty();
 
@@ -348,7 +337,7 @@ impl Reassembler {
             self.buf.reserve(usize::try_from(total).unwrap_or(0));
         } else if frame.flags.more_fragments() && !already {
             // First fragment of a multi-part message omitted the L
-            // bit — RFC 5216 §3.2 requires it.
+            // bit - RFC 5216 section 3.2 requires it.
             return Err(Error::MissingTotalLength);
         }
 
@@ -371,7 +360,7 @@ impl Reassembler {
                 });
             }
         } else {
-            // No L-bit length in play — still bound the buffer to
+            // No L-bit length in play - still bound the buffer to
             // the configured cap so an attacker can't OOM us by
             // sending many M-bit-cleared single-fragment messages
             // in sequence (we reset between messages, so this is
@@ -412,37 +401,25 @@ impl Default for Reassembler {
 
 // Outbound fragmentation -------------------------------------------------
 
-/// Chunk an outbound TLS message into the sequence of
-/// `(Flags, Option<total_length>, payload_slice)` frames the EAP-TLS
-/// wire format expects.
+/// Splits an outbound TLS message into `(Flags, Option<total_length>,
+/// payload_slice)` frames for the EAP-TLS wire format.
 ///
 /// `tls_bytes` is the complete TLS message produced by
-/// `TlsConnection::take_output`. `frame_mtu` is the maximum number
-/// of *EAP-TLS payload bytes* (i.e. TLS-data bytes, not counting the
-/// 1-byte Flags or 4-byte Length header) the fragmenter is allowed
-/// to put in a single frame.
-///
-/// A common `frame_mtu` for RADIUS over UDP is ~1004 bytes: the
-/// 4096-byte RADIUS cap minus the headers, message-authenticator,
-/// EAP-Message attribute envelopes, and any other AVPs the server
-/// is also emitting. Picking the value is the consumer's job —
-/// fragmenter has no opinion.
+/// `TlsConnection::take_output`. `frame_mtu` is the maximum number of TLS
+/// payload bytes per frame (excluding the 1-byte Flags and optional 4-byte
+/// Length header).
 ///
 /// # Yielded frames
 ///
-/// * **First frame (only one when unfragmented)**: Flags carry the
-///   caller-supplied `extra_flags` (typically `Flags::S` for the
-///   very first packet of a session, else `0`) plus the L bit if
-///   `tls_bytes.len() > frame_mtu`, plus the M bit when more
-///   fragments will follow. `total_length = Some(tls_bytes.len())`
-///   when the L bit is set, else `None`.
-/// * **Subsequent frames**: only the M bit is set (cleared on the
-///   final fragment).
+/// * **First frame (only frame when unfragmented)**: carries `extra_flags`
+///   (for example `Flags::S` on Start, otherwise `0`), the L bit and
+///   `Some(tls_bytes.len())` if `tls_bytes.len() > frame_mtu`, and the M bit
+///   when additional fragments follow.
+/// * **Subsequent frames**: set only the M bit, cleared on the final frame.
 ///
 /// # Panics
 ///
-/// Panics if `frame_mtu == 0` (caller error — fragmentation can't
-/// progress).
+/// Panics if `frame_mtu == 0`.
 #[must_use]
 pub fn fragmenter(tls_bytes: &[u8], frame_mtu: usize, extra_flags: u8) -> Fragmenter<'_> {
     assert!(frame_mtu > 0, "frame_mtu must be positive");
@@ -496,7 +473,7 @@ impl<'a> Iterator for Fragmenter<'a> {
         let total_length = if is_first && multi_fragment {
             flags_byte |= Flags::L;
             // The wire field is a u32; oversized TLS messages here
-            // are a programming error — surface it via the
+            // are a programming error - surface it via the
             // saturating conversion rather than panic so the
             // remote sees a truncated length and the handshake
             // fails predictably.
@@ -603,8 +580,8 @@ mod tests {
 
     #[test]
     fn encode_strips_l_bit_when_no_length() {
-        // Caller passed an L bit in flags but no total_length —
-        // encoder normalises it off.
+        // Caller passed an L bit in flags but no total_length -
+        // encoder normalizes it off.
         let mut out = Vec::new();
         encode(
             &mut out,
@@ -741,7 +718,7 @@ mod tests {
     #[test]
     fn fragmenter_multi_fragment_sets_l_and_m_correctly() {
         let data: Vec<u8> = (0u8..10).collect();
-        // mtu=4 → frames of 4, 4, 2.
+        // mtu=4 -> frames of 4, 4, 2.
         let frames: Vec<_> = fragmenter(&data, 4, 0).collect();
         assert_eq!(frames.len(), 3);
 

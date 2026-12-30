@@ -6,13 +6,13 @@ use std::fmt;
 pub struct SecretBytes(Box<[u8]>);
 
 impl SecretBytes {
-    /// Take ownership of a shared secret.
+    /// Takes ownership of a shared secret.
     #[must_use]
     pub fn new(bytes: impl Into<Box<[u8]>>) -> Self {
         Self(bytes.into())
     }
 
-    /// Borrow the shared-secret bytes.
+    /// Borrows the shared-secret bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0

@@ -12,14 +12,14 @@
 //!
 //! | Scheme | Module | RFC | Status |
 //! |--------|--------|-----|--------|
-//! | PAP (`User-Password`)        | `pap`    | RFC 2865 §5.2 | requires `server` |
-//! | CHAP (`CHAP-Password`)       | `chap`   | RFC 2865 §5.3 + RFC 1994 | requires `server` |
+//! | PAP (`User-Password`)        | `pap`    | RFC 2865 section 5.2 | requires `server` |
+//! | CHAP (`CHAP-Password`)       | `chap`   | RFC 2865 section 5.3 + RFC 1994 | requires `server` |
 //! | MS-CHAPv1                    | [`mschap`] | RFC 2433 / RFC 2548 | implemented |
 //! | MS-CHAPv2                    | [`mschap`] | RFC 2759 / RFC 2548 | implemented |
-//! | EAP-MD5-Challenge            | [`eap_md5`] | RFC 3748 §5.4 | response computation |
+//! | EAP-MD5-Challenge            | [`eap_md5`] | RFC 3748 section 5.4 | response computation |
 //!
 //! The credential primitives in this module are deliberately
-//! state-machine-free — they verify one credential against an
+//! state-machine-free - they verify one credential against an
 //! expected value and return. For a full EAP server state machine
 //! that drives these primitives over the `EAP-Message` codec
 //! (including identity capture, identifier allocation, and `State`
@@ -30,17 +30,17 @@
 //! # Pattern
 //!
 //! ```ignore
-//! use radius_tokio::auth::{self, VerifyOutcome};
+//! use radius_tokio::auth::{pap, VerifyOutcome};
 //!
-//! match auth::verify_pap(&request, expected_password)? {
+//! match pap::verify(&request, expected_password)? {
 //!     VerifyOutcome::Match    => /* build Access-Accept */,
 //!     VerifyOutcome::Mismatch => /* build Access-Reject */,
-//!     VerifyOutcome::Missing  => /* try the next method (CHAP, EAP, …) */,
+//!     VerifyOutcome::Missing  => /* try the next method (CHAP, EAP, ...) */,
 //!     VerifyOutcome::Malformed => /* drop or log */,
 //! }
 //! ```
 //!
-//! Helpers do not chain methods themselves — that policy belongs in
+//! Helpers do not chain methods themselves - that policy belongs in
 //! the consumer's handler.
 
 #[cfg(feature = "server")]
@@ -77,7 +77,7 @@ pub enum VerifyOutcome {
 }
 
 impl VerifyOutcome {
-    /// `true` only for [`VerifyOutcome::Match`].
+    /// Returns `true` if the outcome is [`VerifyOutcome::Match`].
     #[must_use]
     pub fn is_match(self) -> bool {
         matches!(self, VerifyOutcome::Match)

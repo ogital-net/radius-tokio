@@ -2,7 +2,7 @@
 //! TLS client used to drive the (server-only) wrapper from tests
 //! without pulling in another TLS library.
 //!
-//! `cfg(test)` only — never compiled into release artefacts.
+//! `cfg(test)` only - never compiled into release artefacts.
 
 #![allow(
     clippy::similar_names,

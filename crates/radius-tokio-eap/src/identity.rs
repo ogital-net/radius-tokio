@@ -1,9 +1,9 @@
-//! Helpers for the universal `EAP-Identity` exchange (RFC 3748 §5.1).
+//! Helpers for the universal `EAP-Identity` exchange (RFC 3748 section 5.1).
 //!
 //! Most NASes send an Access-Request that already contains an
 //! `EAP-Response/Identity` packet (the supplicant pre-empted the
-//! Identity request locally). A few — or any handler that wants to
-//! force a fresh identity round — issue `EAP-Request/Identity` and
+//! Identity request locally). A few - or any handler that wants to
+//! force a fresh identity round - issue `EAP-Request/Identity` and
 //! wait for the peer's response.
 //!
 //! This module is a tiny convenience layer over
@@ -15,7 +15,7 @@
 //!
 //! let mut buf = Vec::new();
 //! identity::write_request(&mut buf, /* id */ 1, b"")?;
-//! // ↑ pair with `Reply::add_eap_message(&buf)` on an Access-Challenge.
+//! // ^ pair with `Reply::add_eap_message(&buf)` on an Access-Challenge.
 //! ```
 //!
 //! [`Packet::parse`]: radius_tokio::eap::Packet::parse
@@ -24,20 +24,15 @@ use radius_tokio::eap::{self, Packet, PacketError, Type};
 
 use crate::Error;
 
-/// Append an `EAP-Request/Identity` packet to `out`.
+/// Appends an `EAP-Request/Identity` packet to `out`.
 ///
-/// `display` is the optional displayable message the spec lets the
-/// server attach (RFC 3748 §5.1) — for prompting on captive portals,
-/// for instance. Pass `b""` to emit a bare prompt.
-///
-/// Returns the total number of bytes written (always
-/// `5 + display.len()`), for symmetry with
-/// [`radius_tokio::eap::write_request`].
+/// `display` is the optional displayable prompt (RFC 3748 section 5.1); pass
+/// `b""` to emit a bare prompt. Returns the number of bytes written
+/// (`5 + display.len()`).
 ///
 /// # Errors
 ///
-/// Forwards [`PacketError::PayloadTooLong`] from the underlying
-/// encoder.
+/// Forwards [`PacketError::PayloadTooLong`] from the underlying encoder.
 pub fn write_request(out: &mut Vec<u8>, id: u8, display: &[u8]) -> Result<u16, PacketError> {
     eap::write_request(out, id, Type::IDENTITY, display)
 }
@@ -50,33 +45,30 @@ pub fn write_request(out: &mut Vec<u8>, id: u8, display: &[u8]) -> Result<u16, P
 /// stash on the per-session record).
 #[derive(Debug, Clone, Copy)]
 pub struct Identity<'a> {
-    /// Raw identity bytes as the peer asserted them — typically a
+    /// Raw identity bytes as the peer asserted them - typically a
     /// UTF-8 NAI of the shape `user@realm`, but the spec does not
     /// require any particular encoding.
     pub bytes: &'a [u8],
 }
 
 impl<'a> Identity<'a> {
-    /// Try to decode `bytes` as UTF-8. Returns `None` for
-    /// non-UTF-8 identities (which are legal per RFC 3748 §5.1 but
-    /// rare in practice).
+    /// Decodes `bytes` as UTF-8, returning `None` if they are not valid UTF-8.
     #[must_use]
     pub fn as_str(&self) -> Option<&'a str> {
         std::str::from_utf8(self.bytes).ok()
     }
 }
 
-/// Parse an `EAP-Response/Identity` packet and return the borrowed
-/// identity bytes.
+/// Parses an `EAP-Response/Identity` packet and returns the borrowed identity
+/// bytes.
 ///
-/// `eap_packet` is the *reassembled* EAP payload — typically the
-/// output of [`radius_tokio::AttributesView::eap_message_into`].
+/// `eap_packet` is the reassembled EAP payload from
+/// [`radius_tokio::AttributesView::eap_message_into`].
 ///
 /// # Errors
 ///
-/// - [`Error::Eap`] when the buffer is not a parseable EAP packet.
-/// - [`Error::Framing`] when the packet is not a Response/Identity
-///   (wrong Code or wrong Type).
+/// - [`Error::Eap`] if the buffer is not a valid EAP packet.
+/// - [`Error::Framing`] if the packet is not a `Response/Identity`.
 pub fn parse_response(eap_packet: &[u8]) -> Result<Identity<'_>, Error> {
     let pkt = Packet::parse(eap_packet).map_err(Error::Eap)?;
     if pkt.code() != eap::Code::RESPONSE {

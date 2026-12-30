@@ -29,11 +29,11 @@
 //!
 //! Note that this design assumes a multi-thread Tokio runtime. On a
 //! `current_thread` runtime, spawned tasks still share the recv
-//! task's thread — there is no parallelism win, only a small
+//! task's thread - there is no parallelism win, only a small
 //! per-packet scheduling cost. Consumers running single-threaded
 //! workloads on hot hardware should pick the `multi_thread` flavor.
 //!
-//! Send and receive share the single `UdpSocket` — Tokio's
+//! Send and receive share the single `UdpSocket` - Tokio's
 //! [`UdpSocket`] supports concurrent `send_to` from many tasks on
 //! the same socket without an additional mutex.
 //!
@@ -66,7 +66,7 @@ use super::status::{StatusServerPolicy, StatusTransport};
 use super::store::ClientStore;
 
 /// Default lifetime for an entry in the dedup / retransmit cache.
-/// RFC 5080 §2.2.2 suggests "long enough to outlast the NAS retry
+/// RFC 5080 section 2.2.2 suggests "long enough to outlast the NAS retry
 /// interval"; 30s comfortably covers every NAS we care about.
 pub(crate) const DEFAULT_DEDUP_TTL: Duration = Duration::from_secs(30);
 
@@ -110,7 +110,7 @@ where
     // Captured once: the bound address never changes after
     // `bind()`, so exposing it through `Request::dst()` is just a
     // copy. For wildcard binds this is `0.0.0.0:port` /
-    // `[::]:port` — see `Request::dst` for the caveat.
+    // `[::]:port` - see `Request::dst` for the caveat.
     let local_addr = socket.local_addr()?;
     let mut buf = vec![0u8; MAX_PACKET_LEN];
     let mut packets = JoinSet::new();
@@ -210,7 +210,7 @@ async fn process_packet<H>(
 {
     let datagram = datagram.as_slice();
 
-    // Steps 2–4: header parse, request-authenticator check,
+    // Steps 2-4: header parse, request-authenticator check,
     // Message-Authenticator check. All transport-agnostic; the
     // shared pipeline returns a single verdict we trace + act on.
     let (header, attrs) = match pipeline::validate(datagram, &client) {
@@ -303,7 +303,7 @@ async fn process_packet<H>(
         }
     };
 
-    // Steps 5–6: dedup lookup + (on miss) Status-Server
+    // Steps 5-6: dedup lookup + (on miss) Status-Server
     // short-circuit or handler dispatch + seal + cache insert.
     // All transport-agnostic.
     debug!(
@@ -624,7 +624,7 @@ mod tests {
 
     /// Same shape as [`build_access_request`] but **without** a
     /// Message-Authenticator attribute. Models a legacy NAS that
-    /// predates RFC 5080 §2.2.2 hardening.
+    /// predates RFC 5080 section 2.2.2 hardening.
     fn build_access_request_no_ma(identifier: u8) -> ([u8; 16], Vec<u8>) {
         let req_auth = authenticator::random_request_authenticator();
         let mut pkt = vec![Code::ACCESS_REQUEST.0, identifier, 0, 0];
@@ -772,7 +772,7 @@ mod tests {
         server.await.unwrap().unwrap();
     }
 
-    /// Captures `event = "…"` fields from `tracing` events into a
+    /// Captures `event = "..."` fields from `tracing` events into a
     /// shared vector, and notifies waiters whenever the vector
     /// grows. Lets tests wait deterministically for an expected
     /// event instead of sleeping.
@@ -966,7 +966,7 @@ mod tests {
         let _guard = tracing::subscriber::set_default(Arc::clone(&sink));
 
         let (server_sock, server_addr) = bind_loopback().await;
-        // Empty store → every source IP is unknown.
+        // Empty store -> every source IP is unknown.
         let store = Arc::new(StaticClients::builder().build());
         let handler = Arc::new(AcceptCounter {
             calls: Mutex::new(0),
@@ -1095,8 +1095,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn legacy_client_still_drops_invalid_message_authenticator() {
         // The opt-out only relaxes the *Absent* case. A *present*
-        // M-A with the wrong tag must still be discarded — RFC
-        // 3579 §3.2 leaves no room there.
+        // M-A with the wrong tag must still be discarded - RFC
+        // 3579 section 3.2 leaves no room there.
         let (server_sock, server_addr) = bind_loopback().await;
         let secret = b"shared".to_vec();
         let client = Arc::new(Client::new(secret.as_slice()).allow_missing_message_authenticator());

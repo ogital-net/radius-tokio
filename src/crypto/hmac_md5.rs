@@ -7,10 +7,10 @@
 //!
 //! Two backends are available:
 //!
-//! * `fast-md5` feature (default) — delegates directly to
+//! * `fast-md5` feature (default) - delegates directly to
 //!   `fast_md5::HmacMd5`, which precomputes the ipad/opad states at
 //!   construction time.
-//! * Default — `aws-lc-sys`'s `HMAC_*` interface.
+//! * Default - `aws-lc-sys`'s `HMAC_*` interface.
 
 /// HMAC-MD5 tag length in bytes. Equal to the MD5 digest length.
 #[cfg(not(feature = "fast-md5"))]
@@ -76,7 +76,7 @@ impl HmacMd5 {
         let mut tag = [0u8; TAG_LEN];
         let mut out_len: std::os::raw::c_uint = 0;
         // SAFETY: ctx is initialized and not previously finalized. tag
-        // is 16 bytes — exactly the MD5 digest size.
+        // is 16 bytes - exactly the MD5 digest size.
         let ret = unsafe { HMAC_Final(&raw mut self.ctx, tag.as_mut_ptr(), &raw mut out_len) };
         assert_eq!(ret, 1, "HMAC_Final failed");
         debug_assert_eq!(out_len as usize, TAG_LEN);
@@ -139,7 +139,7 @@ mod tests {
             })
     }
 
-    // RFC 2202 §2 test vectors for HMAC-MD5.
+    // RFC 2202 section 2 test vectors for HMAC-MD5.
     #[test]
     fn known_answers() {
         let cases: &[(&[u8], &[u8], &str)] = &[

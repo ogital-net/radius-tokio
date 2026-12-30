@@ -1,5 +1,5 @@
 //! Zero-copy iteration over the attribute list of a RADIUS packet
-//! (RFC 2865 §5).
+//! (RFC 2865 section 5).
 //!
 //! Each attribute on the wire is `Type (1) || Length (1) || Value
 //! (Length-2)`, where `Length` is at least 2 (covers the header itself)
@@ -11,9 +11,9 @@
 //! [`AttributesIter`] never panics on malformed input. Each step
 //! validates the next TLV and yields a [`Result`]: `Ok(RawAttribute)`
 //! on a well-formed slot, `Err(AttributeError)` on the first
-//! corruption. After an error the iterator returns `None` (fused) — a
+//! corruption. After an error the iterator returns `None` (fused) - a
 //! single bad attribute terminates the walk, matching `FreeRADIUS`
-//! behaviour (and avoiding redundant errors when the length field
+//! behavior (and avoiding redundant errors when the length field
 //! itself is the problem).
 //!
 //! # Lifetimes
@@ -28,14 +28,14 @@ use std::fmt;
 use super::typed::{Attr, TlvAttr, VsaAttr, VsaTlvAttr, WireType};
 
 /// Smallest legal attribute on the wire: 1-byte type + 1-byte length
-/// (with no value). RFC 2865 §5 sets `Length >= 2`.
+/// (with no value). RFC 2865 section 5 sets `Length >= 2`.
 const MIN_ATTRIBUTE_LEN: usize = 2;
 
 /// Reasons attribute-list iteration can fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttributeError {
     /// Bytes remain in the attribute region but fewer than the 2-byte
-    /// TLV header — the trailing slot is truncated.
+    /// TLV header - the trailing slot is truncated.
     TruncatedHeader {
         /// Number of bytes left in the attribute region.
         remaining: usize,
@@ -86,15 +86,17 @@ pub struct RawAttribute<'a> {
 }
 
 impl<'a> RawAttribute<'a> {
-    /// Attribute type byte (RFC 2865 §5 field 1).
+    /// Returns the attribute type byte (RFC 2865 section 5, field 1).
     #[inline]
     #[must_use]
     pub fn attribute_type(&self) -> u8 {
         self.tlv[0]
     }
 
-    /// Encoded length byte (RFC 2865 §5 field 2). Includes the 2-byte
-    /// type+length header, so `val().len() == len() - 2`.
+    /// Returns the encoded wire length byte (RFC 2865 section 5, field 2).
+    ///
+    /// Includes the 2-byte type-and-length header, so
+    /// `self.value().len() == usize::from(self.wire_len()) - 2`.
     #[inline]
     #[must_use]
     #[allow(clippy::len_without_is_empty)] // wire length byte, not a container length
@@ -102,18 +104,17 @@ impl<'a> RawAttribute<'a> {
         self.tlv[1]
     }
 
-    /// Value octets (RFC 2865 §5 field 3) without the header.
+    /// Returns the value octets (RFC 2865 section 5, field 3) without the header.
     #[inline]
     #[must_use]
     pub fn value(&self) -> &'a [u8] {
         &self.tlv[2..]
     }
 
-    /// Match this attribute against a typed handle and decode in one step.
+    /// Matches this attribute against a typed handle and decodes its value.
     ///
-    /// Returns `Some(view)` on a code match *and* a clean decode under
-    /// `T`. Type mismatches and decode failures both return `None` so a
-    /// caller can iterate-and-match without distinguishing them.
+    /// Returns `Some(view)` on a code match and a valid decode under `T`.
+    /// Type mismatches and decode failures both return `None`.
     #[inline]
     #[must_use]
     // `Attr<T>` is `Copy` and only a `u8` wide; pass-by-value lets the
@@ -127,13 +128,10 @@ impl<'a> RawAttribute<'a> {
         }
     }
 
-    /// Presence-only check against a typed handle.
+    /// Returns `true` if the attribute type byte equals `attr.code`.
     ///
-    /// Returns `true` iff the attribute type byte equals `attr.code`.
-    /// Does *not* attempt to decode the value, so a malformed payload
-    /// still counts as present — the right semantics for top-level
-    /// dispatch (`if req contains EAP-Message do EAP else …`) where
-    /// the handler's job is *to* parse the value.
+    /// Does not decode the value, so a malformed payload still counts as
+    /// present.
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -141,15 +139,14 @@ impl<'a> RawAttribute<'a> {
         self.attribute_type() == attr.code
     }
 
-    /// Match this attribute against a Vendor-Specific handle and decode
+    /// Matches this attribute against a Vendor-Specific handle and decodes
     /// the per-vendor value.
     ///
     /// On the wire a VSA is type 26 carrying
     /// `vendor-id (4) || vendor-type (1) || vendor-length (1) || data`.
-    /// This helper validates the outer type, the vendor PEN, and the
-    /// per-vendor type code, then runs `T::decode` on the inner data
-    /// slice. Multi-VSA packing inside one type-26 slot is not unwrapped
-    /// here.
+    /// Validates the outer type, the vendor PEN, and the per-vendor type
+    /// code, then runs `T::decode` on the inner data slice. Multi-VSA
+    /// packing inside one type-26 slot is not unwrapped here.
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -173,12 +170,10 @@ impl<'a> RawAttribute<'a> {
         T::decode(data)
     }
 
-    /// Presence-only check against a Vendor-Specific handle.
+    /// Returns `true` if this attribute is type 26, carries the requested
+    /// PEN and vendor type, and has a structurally valid VSA envelope.
     ///
-    /// Returns `true` iff this attribute is type 26, carries the
-    /// requested PEN + vendor-type, and has a structurally valid VSA
-    /// envelope (vendor-length fits within the outer value). The
-    /// payload bytes are *not* run through `T::decode`.
+    /// Does not decode the payload bytes under `T`.
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -205,26 +200,22 @@ impl<'a> RawAttribute<'a> {
         data.len() >= data_len
     }
 
-    /// Walk this attribute's value bytes as a sequence of TLV
-    /// sub-attributes (each `sub_type (1) || sub_length (1) || data`).
+    /// Returns an iterator over this attribute's value bytes as TLV
+    /// sub-attributes (`sub_type (1) || sub_length (1) || data`).
     ///
-    /// Suitable for top-level `tlv`-typed parents (e.g.
-    /// `IPv6-6rd-Configuration` from RFC 6930). The iterator is the
-    /// same flat walker [`iter`] uses for the outer attribute region;
-    /// errors and fusing behave identically.
+    /// Suitable for top-level `tlv`-typed parents (such as
+    /// `IPv6-6rd-Configuration` from RFC 6930).
     #[inline]
     #[must_use]
     pub fn tlv_children(&self) -> AttributesIter<'a> {
         iter(self.value())
     }
 
-    /// If this attribute is a Vendor-Specific Attribute (type 26)
-    /// matching `vendor` / `vendor_type`, walk the per-vendor data
-    /// region as a sequence of TLV sub-attributes.
+    /// Returns an iterator over the nested TLV sub-attributes of a matching
+    /// Vendor-Specific Attribute (type 26).
     ///
-    /// Returns `None` on a type or vendor mismatch, on a truncated
-    /// VSA envelope, or on a vendor-length that overruns the value
-    /// bytes — in every case there is no valid TLV region to walk.
+    /// Returns `None` on a type or vendor mismatch, a truncated VSA
+    /// envelope, or a vendor length that overruns the value bytes.
     #[inline]
     #[must_use]
     pub fn vsa_tlv_children(&self, vendor: u32, vendor_type: u8) -> Option<AttributesIter<'a>> {
@@ -245,16 +236,12 @@ impl<'a> RawAttribute<'a> {
         Some(iter(data))
     }
 
-    /// Match this attribute against a TLV child handle and decode the
+    /// Matches this attribute against a TLV child handle and decodes the
     /// sub-attribute value.
     ///
-    /// Returns `Some(view)` only when the parent attribute type
-    /// matches `attr.parent`, the parent's value walks cleanly under
-    /// [`tlv_children`](Self::tlv_children), the requested child
-    /// sub-type appears, *and* its bytes decode cleanly under `T`.
-    /// Anything else — wrong parent, malformed inner TLV, missing or
-    /// undecodable child — yields `None` so callers can iterate-and-
-    /// match without distinguishing reasons.
+    /// Returns `Some(view)` only when the parent type matches `attr.parent`,
+    /// [`tlv_children`](Self::tlv_children) yields a matching child sub-type,
+    /// and its bytes decode under `T`.
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -271,12 +258,10 @@ impl<'a> RawAttribute<'a> {
         None
     }
 
-    /// Presence-only check against a TLV child handle.
+    /// Returns `true` if the outer attribute matches `attr.parent` and its
+    /// TLV children contain a well-formed slot matching `attr.child`.
     ///
-    /// Returns `true` iff the outer attribute matches `attr.parent`
-    /// and its TLV children contain a well-formed slot whose
-    /// sub-type equals `attr.child`. The child's value bytes are
-    /// *not* decoded under `T`.
+    /// Does not decode the child's value bytes under `T`.
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -293,13 +278,9 @@ impl<'a> RawAttribute<'a> {
         false
     }
 
-    /// VSA equivalent of [`get_tlv`](Self::get_tlv): match a
-    /// vendor-specific TLV child handle.
+    /// Matches a vendor-specific TLV child handle and decodes its value.
     ///
-    /// On the wire the parent must be type 26 carrying the supplied
-    /// vendor PEN + vendor-type; its data region is then walked as
-    /// nested TLV sub-attributes. Failure modes mirror
-    /// [`get_tlv`](Self::get_tlv).
+    /// VSA equivalent of [`get_tlv`](Self::get_tlv).
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -314,13 +295,11 @@ impl<'a> RawAttribute<'a> {
         None
     }
 
-    /// Presence-only check against a vendor-specific TLV child handle.
+    /// Returns `true` if this attribute carries a valid VSA envelope for
+    /// `attr.vendor` and `attr.parent` containing a well-formed child slot
+    /// matching `attr.child`.
     ///
-    /// Returns `true` iff this attribute carries a structurally valid
-    /// VSA envelope for `attr.vendor` / `attr.parent` and the inner
-    /// TLV region contains a well-formed slot whose sub-type equals
-    /// `attr.child`. The child's value bytes are *not* decoded
-    /// under `T`.
+    /// Does not decode the child's value bytes under `T`.
     #[inline]
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
@@ -385,7 +364,7 @@ impl<'a> Iterator for AttributesIter<'a> {
 
 impl std::iter::FusedIterator for AttributesIter<'_> {}
 
-/// Build an iterator over the attribute region carved out by
+/// Returns an iterator over the attribute region returned by
 /// [`super::Header::parse`].
 #[inline]
 #[must_use]
@@ -396,12 +375,10 @@ pub fn iter(attrs: &[u8]) -> AttributesIter<'_> {
     }
 }
 
-/// Find the first attribute matching a typed handle and return its
-/// decoded value.
+/// Finds the first attribute matching `attr` and returns its decoded value.
 ///
-/// One pass, no allocation. Stops at the first match *or* the first
-/// malformed slot — whichever comes first. Use [`iter`] directly when
-/// you need to surface the parse error.
+/// Stops at the first match or the first malformed slot. Use [`iter`]
+/// directly when parse errors must be surfaced.
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -415,7 +392,8 @@ pub fn first<T: WireType>(attrs: &[u8], attr: Attr<T>) -> Option<T::View<'_>> {
     None
 }
 
-/// VSA equivalent of [`first`].
+/// Finds the first Vendor-Specific Attribute matching `attr` and returns
+/// its decoded value.
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -429,12 +407,10 @@ pub fn first_vsa<T: WireType>(attrs: &[u8], attr: VsaAttr<T>) -> Option<T::View<
     None
 }
 
-/// Find the first TLV sub-attribute matching a typed child handle.
+/// Finds the first TLV sub-attribute matching `attr` and returns its
+/// decoded value.
 ///
-/// Walks the attribute region for any slot whose top-level type
-/// matches the parent, then inspects that parent's TLV children for
-/// the requested sub-type. Stops at the first match or the first
-/// malformed slot — whichever comes first.
+/// Stops at the first match or the first malformed slot.
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -448,8 +424,8 @@ pub fn first_tlv<T: WireType>(attrs: &[u8], attr: TlvAttr<T>) -> Option<T::View<
     None
 }
 
-/// VSA equivalent of [`first_tlv`]: find the first vendor-specific
-/// TLV sub-attribute matching `attr`.
+/// Finds the first vendor-specific TLV sub-attribute matching `attr` and
+/// returns its decoded value.
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -463,13 +439,11 @@ pub fn first_vsa_tlv<T: WireType>(attrs: &[u8], attr: VsaTlvAttr<T>) -> Option<T
     None
 }
 
-/// Presence-only walk: `true` iff some well-formed slot in `attrs`
-/// matches `attr` under [`RawAttribute::matches`].
+/// Returns `true` if a well-formed slot in `attrs` matches `attr` under
+/// [`RawAttribute::matches`].
 ///
-/// The value bytes are *not* decoded — the right primitive for
-/// dispatch (e.g. "does this packet carry an `EAP-Message`?"). Walks
-/// stop at the first match *or* the first malformed slot, whichever
-/// comes first; a parse error before a hit yields `false`.
+/// Does not decode the value bytes. Stops at the first match or the first
+/// malformed slot; a parse error before a match yields `false`.
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -483,7 +457,8 @@ pub fn contains<T: WireType>(attrs: &[u8], attr: Attr<T>) -> bool {
     false
 }
 
-/// VSA equivalent of [`contains`].
+/// Returns `true` if a well-formed slot in `attrs` matches `attr` under
+/// [`RawAttribute::matches_vsa`].
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -497,8 +472,8 @@ pub fn contains_vsa<T: WireType>(attrs: &[u8], attr: VsaAttr<T>) -> bool {
     false
 }
 
-/// Presence-only walk for a TLV child handle. Mirrors [`first_tlv`]
-/// but skips the inner `T::decode`.
+/// Returns `true` if a well-formed slot in `attrs` matches `attr` under
+/// [`RawAttribute::matches_tlv`].
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -512,7 +487,8 @@ pub fn contains_tlv<T: WireType>(attrs: &[u8], attr: TlvAttr<T>) -> bool {
     false
 }
 
-/// VSA equivalent of [`contains_tlv`].
+/// Returns `true` if a well-formed slot in `attrs` matches `attr` under
+/// [`RawAttribute::matches_vsa_tlv`].
 #[inline]
 #[must_use]
 #[allow(clippy::needless_pass_by_value)]
@@ -532,8 +508,8 @@ pub fn contains_vsa_tlv<T: WireType>(attrs: &[u8], attr: VsaTlvAttr<T>) -> bool 
 //
 // The library deliberately does *not* ship a bitmap / set type for
 // "which attributes are present in this packet". A 256-bit map only
-// covers RFC top-level codes — VSAs all collapse onto bit 26, TLV
-// children aren't visible — so any consumer wanting to route on a
+// covers RFC top-level codes - VSAs all collapse onto bit 26, TLV
+// children aren't visible - so any consumer wanting to route on a
 // vendor attribute would have to mix in a second walk anyway. Two
 // ways to ask the same question, two performance profiles, two code
 // paths under test.
@@ -546,11 +522,11 @@ pub fn contains_vsa_tlv<T: WireType>(attrs: &[u8], attr: VsaTlvAttr<T>) -> bool 
 //
 // For a one-off presence check, [`contains`] / [`contains_vsa`] /
 // [`contains_tlv`] (and the matching `Request::contains*` methods)
-// are the right shortcut — they short-circuit and only walk as far
+// are the right shortcut - they short-circuit and only walk as far
 // as the first match.
 
 // ---------------------------------------------------------------------
-// AttributesView — shared trait for borrowed-attribute accessors
+// AttributesView - shared trait for borrowed-attribute accessors
 // ---------------------------------------------------------------------
 
 /// Borrowed view over a RADIUS attribute region.
@@ -583,20 +559,19 @@ pub fn contains_vsa_tlv<T: WireType>(attrs: &[u8], attr: VsaTlvAttr<T>) -> bool 
 /// surfaces [`AttributeError`]) or to [`iter`] on
 /// [`raw_attributes`](Self::raw_attributes).
 pub trait AttributesView<'a> {
-    /// Borrow the underlying attribute region as a contiguous byte
-    /// slice. The only required method — every other accessor
-    /// defaults to walking the region returned here.
+    /// Borrows the underlying attribute region as a contiguous byte slice.
     fn raw_attributes(&self) -> &'a [u8];
 
-    /// Walk the attribute region one slot at a time.
+    /// Returns an iterator over the attribute region one slot at a time.
     #[inline]
     fn attributes_iter(&self) -> AttributesIter<'a> {
         iter(self.raw_attributes())
     }
 
-    /// Find the first well-formed attribute with the given type
-    /// byte. Returns `Ok(None)` when no attribute of that type was
-    /// present and `Err` when a malformed slot was hit first.
+    /// Finds the first well-formed attribute with the given type byte.
+    ///
+    /// Returns `Ok(None)` when no attribute of that type is present and
+    /// `Err` when a malformed slot is encountered first.
     ///
     /// # Errors
     ///
@@ -612,8 +587,9 @@ pub trait AttributesView<'a> {
         Ok(None)
     }
 
-    /// Presence-only check for a raw attribute type byte. A
-    /// malformed slot before a match yields `false`.
+    /// Returns `true` if a well-formed attribute with type `typ` is present.
+    ///
+    /// A malformed slot before a match yields `false`.
     #[inline]
     #[must_use]
     fn contains_raw(&self, typ: u8) -> bool {
@@ -626,88 +602,88 @@ pub trait AttributesView<'a> {
         false
     }
 
-    /// Presence-only check for a typed attribute handle.
+    /// Returns `true` if an attribute matching `attr` is present.
     #[inline]
     #[must_use]
     fn contains<T: WireType>(&self, attr: Attr<T>) -> bool {
         contains(self.raw_attributes(), attr)
     }
 
-    /// Presence-only check for a Vendor-Specific attribute handle.
+    /// Returns `true` if a Vendor-Specific attribute matching `attr` is present.
     #[inline]
     #[must_use]
     fn contains_vsa<T: WireType>(&self, attr: VsaAttr<T>) -> bool {
         contains_vsa(self.raw_attributes(), attr)
     }
 
-    /// Presence-only check for a TLV child handle.
+    /// Returns `true` if a TLV child attribute matching `attr` is present.
     #[inline]
     #[must_use]
     fn contains_tlv<T: WireType>(&self, attr: TlvAttr<T>) -> bool {
         contains_tlv(self.raw_attributes(), attr)
     }
 
-    /// Presence-only check for a vendor-specific TLV child handle.
+    /// Returns `true` if a vendor-specific TLV child matching `attr` is present.
     #[inline]
     #[must_use]
     fn contains_vsa_tlv<T: WireType>(&self, attr: VsaTlvAttr<T>) -> bool {
         contains_vsa_tlv(self.raw_attributes(), attr)
     }
 
-    /// Borrowed value of the `User-Name` attribute (RFC 2865 §5.1,
-    /// attribute type 1) if present.
+    /// Returns the borrowed value of `User-Name` (RFC 2865 section 5.1,
+    /// attribute type 1), if present.
     #[inline]
     #[must_use]
     fn user_name(&self) -> Option<&'a [u8]> {
         self.first_raw(1).ok().flatten().map(|raw| raw.value())
     }
 
-    /// Value of the `State` attribute (RFC 2865 §5.24, attribute
-    /// type 24) if present.
+    /// Returns the borrowed value of `State` (RFC 2865 section 5.24,
+    /// attribute type 24), if present.
     #[inline]
     #[must_use]
     fn state(&self) -> Option<&'a [u8]> {
         self.first_raw(24).ok().flatten().map(|raw| raw.value())
     }
 
-    /// Reassemble every `EAP-Message` (RFC 3579 §3.1) attribute on
-    /// this view into a fresh `Vec<u8>`. Empty when none present.
+    /// Reassembles all `EAP-Message` (RFC 3579 section 3.1) attributes into
+    /// a new `Vec<u8>`. Returns an empty vector when none are present.
     #[inline]
     #[must_use]
     fn eap_message(&self) -> Vec<u8> {
         crate::codec::eap::reassemble(self.raw_attributes())
     }
 
-    /// Reassemble every `EAP-Message` attribute on this view into
-    /// `out`, returning the number of bytes appended. `out` is
-    /// appended to, not cleared.
+    /// Reassembles all `EAP-Message` attributes into `out` and returns the
+    /// number of bytes appended.
+    ///
+    /// Appends to `out` without clearing it.
     #[inline]
     fn eap_message_into(&self, out: &mut Vec<u8>) -> usize {
         crate::codec::eap::reassemble_into(self.raw_attributes(), out)
     }
 
-    /// Decompose [`user_name`](Self::user_name) into
-    /// `(user, realm)`, recognising the three forms historical
-    /// deployments use:
+    /// Splits [`user_name`](Self::user_name) into `(user, realm)`,
+    /// recognizing three common forms:
     ///
-    /// * `user@realm` — RFC 7542 NAI. Split on the **last** `@`
+    /// * `user@realm` - RFC 7542 NAI. Split on the **last** `@`
     ///   (the username half MUST NOT contain an unescaped `@`,
     ///   but the realm half by definition can't, so the last
     ///   `@` is the unambiguous boundary).
-    /// * `DOMAIN\user` — Windows down-level logon name. Split on
+    /// * `DOMAIN\user` - Windows down-level logon name. Split on
     ///   the **first** `\\`; the domain precedes the user.
-    /// * `user%realm` — legacy Cisco style. Split on the first
+    /// * `user%realm` - legacy Cisco style. Split on the first
     ///   `%`.
     ///
     /// Returns `Some((user, None))` when `User-Name` is present
     /// but carries no delimiter, `None` when `User-Name` itself
     /// is absent. The slices borrow straight from the inbound
-    /// attribute region — no allocation, no UTF-8 validation
-    /// (RADIUS `User-Name` is a byte string per RFC 2865 §5.1).
+    /// attribute region - no allocation, no UTF-8 validation
+    /// (RADIUS `User-Name` is a byte string per RFC 2865 section 5.1).
     ///
     /// Detection order matches the precedence above: `@` wins
     /// over `\\` wins over `%`. A `User-Name` of `dom\\user@realm`
-    /// therefore parses as NAI `(b"dom\\user", b"realm")` — the
+    /// therefore parses as NAI `(b"dom\\user", b"realm")` - the
     /// outer realm is the routing key.
     //
     // Implementation note: we deliberately do *not* pull in the
@@ -850,7 +826,7 @@ mod tests {
 
     #[test]
     fn first_stops_at_first_parse_error() {
-        // Underflow on the very first slot — no attributes are ever
+        // Underflow on the very first slot - no attributes are ever
         // visible.
         let bytes = vec![1u8, 1u8, 9, 9, 9];
         assert_eq!(
@@ -888,7 +864,7 @@ mod tests {
         value.push(7);
         value.extend_from_slice(b"hello");
         let bytes = region(&[(26, &value)]);
-        // Asking for vendor 14823 (Aruba) — no match.
+        // Asking for vendor 14823 (Aruba) - no match.
         assert_eq!(
             first_vsa(
                 &bytes,
@@ -899,7 +875,7 @@ mod tests {
     }
 
     /// Build a TLV value region: a flat sequence of
-    /// `[sub_type, sub_length, value...]` triples — same framing as
+    /// `[sub_type, sub_length, value...]` triples - same framing as
     /// the outer attribute region. Used by the TLV-walker tests
     /// below.
     fn tlv_region(children: &[(u8, &[u8])]) -> Vec<u8> {
@@ -927,9 +903,9 @@ mod tests {
             parent.get_tlv(TlvAttr::<WIpv4>::new(173, 3)),
             Some(std::net::Ipv4Addr::new(192, 0, 2, 1)),
         );
-        // Wrong parent → None.
+        // Wrong parent -> None.
         assert_eq!(parent.get_tlv(TlvAttr::<WByte>::new(174, 1)), None);
-        // Missing child → None.
+        // Missing child -> None.
         assert_eq!(parent.get_tlv(TlvAttr::<WByte>::new(173, 9)), None);
     }
 
@@ -957,7 +933,7 @@ mod tests {
             parent.get_vsa_tlv(VsaTlvAttr::<WInteger>::new(25053, 146, 2)),
             Some(7),
         );
-        // Wrong vendor / parent / child → None.
+        // Wrong vendor / parent / child -> None.
         assert_eq!(
             parent.get_vsa_tlv(VsaTlvAttr::<WText>::new(9, 146, 1)),
             None,
@@ -977,7 +953,7 @@ mod tests {
             .map(|r| r.unwrap().attribute_type())
             .collect();
         assert_eq!(kids, vec![1, 2]);
-        // Mismatch → no iterator.
+        // Mismatch -> no iterator.
         assert!(parent.vsa_tlv_children(9, 146).is_none());
     }
 
@@ -1046,11 +1022,11 @@ mod tests {
     #[test]
     fn contains_ignores_decode_failure() {
         use super::super::typed::{Attr, WInteger};
-        // Attribute type 5 with a 1-byte value — would fail `WInteger`
+        // Attribute type 5 with a 1-byte value - would fail `WInteger`
         // decode (expects 4 bytes), but presence is still reported.
         let bytes = region(&[(5, &[0xff])]);
         assert!(contains(&bytes, Attr::<WInteger>::new(5)));
-        // And first() — which *does* decode — returns None on the
+        // And first() - which *does* decode - returns None on the
         // same input, confirming the two helpers split cleanly.
         assert_eq!(first(&bytes, Attr::<WInteger>::new(5)), None);
     }

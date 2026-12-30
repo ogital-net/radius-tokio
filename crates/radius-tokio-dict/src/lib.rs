@@ -12,11 +12,8 @@
 //!   crate-level lookup helpers ([`attribute`], [`vsa`], [`vendor`],
 //!   [`tlv_child`], [`value_name`]) for diagnostics.
 //!
-//! Older revisions of this crate emitted `pub static ATTRIBUTES` and
-//! `pub static VENDORS` slices of full `AttributeEntry`/`VendorEntry`
-//! records. Those have been replaced by the `match`-based dispatchers
-//! above, which are dramatically smaller in `.rodata` and let the compiler
-//! turn name lookups into jump tables.
+//! The `match`-based dispatchers keep the lookup data out of large
+//! `.rodata` tables and let the compiler choose branches or jump tables.
 //!
 //! The [`AttrKind`] enum surfaces the small subset of an attribute's
 //! dictionary type that the diagnostic path actually consumes (string vs
@@ -30,7 +27,7 @@ mod registry;
 mod typed;
 
 // Flatten the public surface: consumers import from the crate root
-// (`radius_tokio_dict::USER_NAME`, `radius_tokio_dict::attribute(…)`,
+// (`radius_tokio_dict::USER_NAME`, `radius_tokio_dict::attribute(...)`,
 // `radius_tokio_dict::Attr<T>`) rather than threading through the
 // internal module hierarchy. The three sub-modules expose disjoint
 // item sets so the glob re-exports do not collide.
@@ -38,14 +35,14 @@ pub use generated::*;
 pub use registry::*;
 pub use typed::*;
 
-// ── AttrKind ────────────────────────────────────────────────────────────────
+// -- AttrKind ----------------------------------------------------------------
 
 /// Coarse classification of a RADIUS attribute's wire shape, as needed
 /// by the dissection / diagnostic path.
 ///
 /// This is a deliberately reduced form of the dictionary `TYPE` keyword:
 /// the encode path is already type-safe via the `attrs::*` typed handles
-/// (`Attr<WText>`, `Attr<WInteger>`, …) emitted alongside, so the runtime
+/// (`Attr<WText>`, `Attr<WInteger>`, ...) emitted alongside, so the runtime
 /// classification only needs enough resolution to drive value-formatting
 /// in the crate-level lookup consumers. `uint32` is folded into
 /// [`AttrKind::Integer`]; `octets[N]` is folded into [`AttrKind::Octets`].
@@ -55,7 +52,7 @@ pub use typed::*;
 #[repr(u8)]
 #[non_exhaustive]
 pub enum AttrKind {
-    /// UTF-8 text without a trailing NUL (RFC 8044 §3.4).
+    /// UTF-8 text without a trailing NUL (RFC 8044 section 3.4).
     String,
     /// Opaque bytes (variable- or fixed-length, including `abinary`).
     Octets,
@@ -87,34 +84,32 @@ pub enum AttrKind {
     Tlv,
     /// Vendor-Specific Attribute container (attribute 26).
     Vsa,
-    /// Extended-Vendor-Specific (RFC 6929 §2.4).
+    /// Extended-Vendor-Specific (RFC 6929 section 2.4).
     Evs,
-    /// RFC 6929 §2.1 extended attribute.
+    /// RFC 6929 section 2.1 extended attribute.
     Extended,
-    /// RFC 6929 §2.2 long-extended attribute.
+    /// RFC 6929 section 2.2 long-extended attribute.
     LongExtended,
-    /// Composite of fixed-layout subfields (RFC 8044 §3.13).
+    /// Composite of fixed-layout subfields (RFC 8044 section 3.13).
     Struct,
 }
 
-// ── AttrInfo / VendorInfo ───────────────────────────────────────────────────
+// -- AttrInfo / VendorInfo ---------------------------------------------------
 
 /// Diagnostic record for a top-level attribute or single-component VSA,
 /// returned by [`attribute`] / [`vsa`].
 ///
 /// Returned by value: the underlying data is `&'static`, but the record
-/// itself is a small (`Copy`) struct rather than a `&'static AttributeEntry`,
-/// so the generator no longer needs to materialise a per-attribute record
-/// in `.rodata`.
+/// itself is a small (`Copy`) struct. The generator does not need to
+/// materialize a per-attribute record in `.rodata`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AttrInfo {
     /// Attribute name as written in the dictionary (e.g. `User-Name`).
     pub name: &'static str,
     /// Coarse wire-shape classification driving value rendering.
     pub kind: AttrKind,
-    /// True iff the dictionary marks this attribute as `encrypt=N` for
-    /// any `N`. The diagnostic path only cares about presence, not the
-    /// specific scheme, so the scheme number is discarded.
+    /// `true` if the dictionary marks this attribute as `encrypt=N` for any
+    /// `N`. The diagnostic path only tracks presence, not the scheme number.
     pub encrypted: bool,
 }
 
@@ -127,7 +122,7 @@ pub struct VendorInfo {
     pub id: u32,
 }
 
-// ── Integration tests ────────────────────────────────────────────────────────
+// -- Integration tests --------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -207,7 +202,7 @@ mod tests {
         let role = by_name.get("Aruba-User-Role").expect("Aruba-User-Role");
         assert_eq!(role.vendor, Some(14823));
 
-        // Juniper (PEN 2636) — also exercises uint32 type
+        // Juniper (PEN 2636) - also exercises uint32 type
         let juniper = by_vendor_name.get("Juniper").expect("Juniper vendor");
         assert_eq!(juniper.id, 2636);
         let acct_reason = by_name
@@ -219,7 +214,7 @@ mod tests {
         let mikrotik = by_vendor_name.get("Mikrotik").expect("Mikrotik vendor");
         assert_eq!(mikrotik.id, 14988);
 
-        // Ruckus (PEN 25053) — exercises TLV sub-attributes with dotted OIDs
+        // Ruckus (PEN 25053) - exercises TLV sub-attributes with dotted OIDs
         let ruckus = by_vendor_name.get("Ruckus").expect("Ruckus vendor");
         assert_eq!(ruckus.id, 25053);
         let tc_name = by_name
@@ -248,7 +243,7 @@ mod tests {
         let wispr = by_vendor_name.get("WISPr").expect("WISPr vendor");
         assert_eq!(wispr.id, 14122);
 
-        // Microsoft (PEN 311) — exercises octets[N] and encrypt=2
+        // Microsoft (PEN 311) - exercises octets[N] and encrypt=2
         let microsoft = by_vendor_name.get("Microsoft").expect("Microsoft vendor");
         assert_eq!(microsoft.id, 311);
         let chap_resp = by_name.get("MS-CHAP-Response").expect("MS-CHAP-Response");
@@ -261,7 +256,7 @@ mod tests {
             .expect("MS-Primary-DNS-Server");
         assert_eq!(dns.typ, Type::Ipaddr);
 
-        // Ascend (PEN 529) — exercises encrypt=3
+        // Ascend (PEN 529) - exercises encrypt=3
         let ascend = by_vendor_name.get("Ascend").expect("Ascend vendor");
         assert_eq!(ascend.id, 529);
         let send_secret = by_name

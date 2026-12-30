@@ -1,11 +1,11 @@
-//! EAP-MD5-Challenge helpers (RFC 3748 §5.4).
+//! EAP-MD5-Challenge helpers (RFC 3748 section 5.4).
 //!
 //! EAP-MD5 reuses the PPP CHAP algorithm of RFC 1994: the response is
 //! `MD5(eap_identifier || password || challenge)`, where
 //! `eap_identifier` is the single-byte `Identifier` field copied from
 //! the EAP-Request that carried the challenge.
 //!
-//! This module exposes only the **raw crypto primitive** — it does
+//! This module exposes only the **raw crypto primitive** - it does
 //! not own the EAP state machine, identifier allocation, or `State`
 //! cookie management. Consumers that want a drop-in EAP-MD5 server
 //! should use the `EapMd5Factory` shipped by the companion
@@ -32,12 +32,12 @@ use crate::crypto::{ct_eq, md5};
 /// Length, in bytes, of the EAP-MD5 response value.
 pub const RESPONSE_LEN: usize = 16;
 
-/// Compute the EAP-MD5 response value `MD5(eap_id || password || challenge)`.
+/// Computes the EAP-MD5 response value `MD5(eap_id || password || challenge)`.
 ///
 /// `eap_id` is the EAP `Identifier` byte from the Request that carried
-/// the challenge (RFC 3748 §4.1). `password` is the cleartext shared
+/// the challenge (RFC 3748 section 4.1). `password` is the cleartext shared
 /// secret known to both peers. `challenge` is the random value sent in
-/// the EAP-Request/MD5-Challenge `Value` field; RFC 3748 §5.4
+/// the `EAP-Request/MD5-Challenge` `Value` field; RFC 3748 section 5.4
 /// recommends at least 16 bytes but does not mandate a fixed length.
 #[must_use]
 pub fn challenge_response(eap_id: u8, password: &[u8], challenge: &[u8]) -> [u8; RESPONSE_LEN] {
@@ -48,13 +48,11 @@ pub fn challenge_response(eap_id: u8, password: &[u8], challenge: &[u8]) -> [u8;
     ctx.finalize()
 }
 
-/// Constant-time check that `response` equals
+/// Checks in constant time whether `response` equals
 /// `MD5(eap_id || password || challenge)`.
 ///
-/// Returns `false` if the response does not match. Equivalent to
-/// computing [`challenge_response`] and comparing with a constant-time
-/// helper, but avoids ever materialising the expected value in a
-/// caller-visible buffer.
+/// Equivalent to computing [`challenge_response`] and comparing in constant
+/// time, without materializing the expected value in a caller-visible buffer.
 #[must_use]
 pub fn verify_response(
     eap_id: u8,

@@ -4,16 +4,16 @@ An async RADIUS client and server library for Rust on top of Tokio,
 with UDP and mutually authenticated RadSec. Enable either role or both;
 they share the wire codec, crypto, dictionaries, and TLS transport.
 The crate is meant to be embedded: there is no `main`, config file, or
-daemonisation. Server applications construct a `Server` with two traits
+daemonization. Server applications construct a `Server` with two traits
 (`ClientStore` and `Handler`) and drive it from their own runtime.
-The library handles the wire-level work — decoding, deduplication,
-authenticator verification, reply sealing, RadSec mTLS — and stays
+The library handles the wire-level work - decoding, deduplication,
+authenticator verification, reply sealing, RadSec mTLS - and stays
 out of the policy layer.
 
 EAP method termination lives in a companion crate,
-[`radius-tokio-eap`](crates/radius-tokio-eap/), which plugs into the
-same `Handler` surface and ships PEAP, EAP-TTLS, EAP-TLS, EAP-MD5
-and bare EAP-MSCHAPv2.
+[`radius-tokio-eap`](https://github.com/ogital-net/radius-tokio/tree/main/crates/radius-tokio-eap),
+which plugs into the same `Handler` surface and provides PEAP, EAP-TTLS,
+EAP-TLS, EAP-MD5, and bare EAP-MSCHAPv2.
 
 ```text
 +------------------------------------------------------+
@@ -38,11 +38,10 @@ and bare EAP-MSCHAPv2.
 
 ## Status
 
-`0.1`. The wire codec, dedup pipeline, UDP and RadSec listeners,
-UDP/RadSec clients, CoA originator, Status-Server responder and the EAP method drivers
-are all in. Breaking API changes are still on the table until
-`1.0`; the wire-touching internals are settling first, the
-trait-facing surface second.
+`0.1`. The wire codec, deduplication pipeline, UDP and RadSec listeners,
+UDP and RadSec clients, CoA originator, Status-Server responder, and EAP
+method drivers are implemented. Breaking API changes may occur before
+`1.0`.
 
 ## Supported RFCs
 
@@ -110,8 +109,11 @@ server_ca_bundle)`, then call `RadsecClient::connect(endpoint, &context,
 expected_server_name, config).await` and `client.send(request).await`.
 The client requires a matching DNS/IP SAN, sends SNI for DNS names, and
 never falls back to Common Name or an unverified TLS connection.
-See the runnable [UDP](examples/udp_client.rs) and
-[RadSec](examples/radsec_client.rs) examples for credential configuration.
+See the runnable
+[UDP](https://github.com/ogital-net/radius-tokio/blob/main/examples/udp_client.rs)
+and
+[RadSec](https://github.com/ogital-net/radius-tokio/blob/main/examples/radsec_client.rs)
+examples for credential configuration.
 
 Requests support Access, Accounting, Status-Server, CoA, and Disconnect.
 Responses are owned, verified, and expose `AttributesView` through
@@ -146,7 +148,9 @@ shared secret, or `b"radsec"` for RadSec. Returned keys are `ZeroizingBytes`
 and are scrubbed on drop. MPPE decryption is not an integrity check and
 cannot reliably detect a wrong secret on its own.
 
-UDP retries send identical bytes. RadSec uses a persistent multiplexed
+UDP retries resend identical bytes, except `Status-Server` retries,
+which send a fresh probe with a new Identifier and Request Authenticator
+per RFC 5997 section 4.1. RadSec uses a persistent multiplexed
 connection and never retransmits or automatically reconnects/replays a
 request. Cancellation may finish an already-started write; a timeout or
 disconnect does not prove that the server did not process the request.
@@ -162,7 +166,7 @@ identifier, response code, and Response Authenticator.
 
 ### Server
 
-A minimal Access-Request → Access-Accept loop, UDP only:
+A minimal Access-Request -> Access-Accept loop, UDP only:
 
 ```rust,no_run
 # #[cfg(all(feature = "server", feature = "dict-rfc"))]
@@ -242,9 +246,9 @@ leaves eight connections for other work if each lookup uses one. Bound
 database work in the pool and set query deadlines there. Shutdown cancels
 unresolved UDP lookups and drains admitted handlers; a blocking query
 already running in `spawn_blocking` cannot be cancelled. See the
-[SQLite example](examples/sqlite_clients.rs). RadSec pre-handshake
-admission is still inline: use a cheap local check and put expensive
-authorization in `lookup_radsec_by_cert`.
+[SQLite example](https://github.com/ogital-net/radius-tokio/blob/main/examples/sqlite_clients.rs).
+RadSec pre-handshake admission is still inline: use a cheap local check
+and put expensive authorization in `lookup_radsec_by_cert`.
 
 **Reply cache sizing.** Keep `dedup_ttl` (default 30 s) long enough for
 the NAS retry window. Budget the unique replies in that window at their
@@ -257,13 +261,12 @@ idle. `Duration::ZERO` disables retention and allows retries to reach
 the handler again. Replay protection is not durable: make database writes
 idempotent across restarts, expiry, and changes of endpoint.
 
-### Reading attributes — `AttributesView`
+### Reading attributes - `AttributesView`
 
 `Request`, the EAP crate's `Outer` (passed to credential lookups)
-and the EAP crate's `AcceptContext` (passed to authorisation
+and the EAP crate's `AcceptContext` (passed to authorization
 decorators) all implement the same `AttributesView<'a>` trait.
-Bringing it into scope unlocks the same set of zero-copy accessors
-everywhere:
+Bringing it into scope exposes the same zero-copy accessors everywhere:
 
 ```rust,no_run
 use radius_tokio::AttributesView;
@@ -271,7 +274,7 @@ use radius_tokio::AttributesView;
 # fn demo(req: radius_tokio::server::Request<'_>) {
 let user_name = req.user_name();                   // Option<&[u8]>
 let state     = req.state();                       // Option<&[u8]>
-let split     = req.user_name_realm();             // (user, realm) — NAI / DOMAIN\ / %
+let split     = req.user_name_realm();             // (user, realm) - NAI / DOMAIN\ / %
 let eap_msg   = req.eap_message();                 // reassembled EAP-Message
 for slot in req.attributes_iter() { /* ... */ }
 # }
@@ -279,8 +282,8 @@ for slot in req.attributes_iter() { /* ... */ }
 
 ### Tagged tunnel attributes (RFC 2868)
 
-Attributes carrying an RFC 2868 §3.1 tag — `Tunnel-Type`,
-`Tunnel-Medium-Type`, `Tunnel-Private-Group-Id`, … — are exposed
+Attributes carrying an RFC 2868 section 3.1 tag - `Tunnel-Type`,
+`Tunnel-Medium-Type`, `Tunnel-Private-Group-Id`, ... - are exposed
 through `Tagged<V>` so consumers never hand-roll the tag byte or
 the 24-bit packing of tagged integers:
 
@@ -314,7 +317,7 @@ for attr in request.attributes_iter().flatten() {
 
 ### Examples
 
-[`examples/`](examples/):
+[`examples/`](https://github.com/ogital-net/radius-tokio/tree/main/examples):
 
 | File                          | What it shows                                       |
 |-------------------------------|-----------------------------------------------------|
@@ -330,31 +333,31 @@ for attr in request.attributes_iter().flatten() {
 | `eap_identity_challenge.rs`   | Identity / MD5-challenge without the EAP crate.     |
 | `dhat_hot_path.rs`            | Allocation profiling of the codec hot path.         |
 
-[`crates/radius-tokio-eap/examples/`](crates/radius-tokio-eap/examples/):
+[`crates/radius-tokio-eap/examples/`](https://github.com/ogital-net/radius-tokio/tree/main/crates/radius-tokio-eap/examples):
 
 | File                | What it shows                                           |
 |---------------------|---------------------------------------------------------|
 | `peap_mschapv2.rs`  | PEAPv0 + inner EAP-MSCHAPv2, end-to-end.                |
-| `multi_method.rs`   | Method negotiation across PEAP / EAP-TLS / EAP-TTLS.    |
+| `multi_method.rs`   | Method negotiation between PEAP/MSCHAPv2 and EAP-MD5.   |
 
-## EAP — `radius-tokio-eap`
+## EAP - `radius-tokio-eap`
 
-The companion crate ships server-side EAP state machines that slot
+The companion crate provides server-side EAP state machines that slot
 into the same `Handler` plumbing:
 
-| Method        | Spec              | Inner method               | Cargo feature   |
-|---------------|-------------------|----------------------------|-----------------|
-| EAP-MD5       | RFC 3748 §5.4     | (none — bare)              | `eap-md5`       |
-| EAP-MSCHAPv2  | draft-kamath §3   | (none — bare, legacy wired)| `eap-mschapv2`  |
-| EAP-TLS       | RFC 5216 / 9190   | (none — TLS cert)          | `eap-tls`       |
-| PEAP v0       | draft-josefsson   | EAP (commonly MSCHAPv2)    | `peap`          |
-| EAP-TTLS      | RFC 5281          | AVP (PAP / inner EAP)      | `eap-ttls`      |
+| Method       | Spec                     | Inner method                | Cargo feature   |
+|--------------|--------------------------|-----------------------------|-----------------|
+| EAP-MD5      | RFC 3748 section 5.4     | (none - bare)               | `eap-md5`       |
+| EAP-MSCHAPv2 | draft-kamath section 3   | (none - bare, legacy wired) | `eap-mschapv2`  |
+| EAP-TLS      | RFC 5216 / 9190          | (none - TLS cert)           | `eap-tls`       |
+| PEAP v0      | draft-josefsson          | EAP (commonly MSCHAPv2)     | `peap`          |
+| EAP-TTLS     | RFC 5281                 | AVP (PAP)                   | `eap-ttls`      |
 
 Each method exposes a small `Credentials` (lookup-style) or
 `PapCredentials` (verify-style) trait that takes an `Outer<'_>` and
 a username; closures and in-memory `StaticCredentials` stores are
 provided for tests and small deployments. `EapHandler::with_accept_decorator`
-lets you stamp authorisation attributes (VLAN assignment, ACL
+allows attaching authorization attributes (VLAN assignment, ACL
 profiles, session timeouts) onto each `Access-Accept` as it leaves
 the handler. End-to-end interop is exercised against `eapol_test`
 under `crates/radius-tokio-eap/tests/`.
@@ -382,7 +385,7 @@ The `tls` feature (also enabled by `radsec`) pulls in `aws-lc-sys`'s `ssl` build
 runs `bindgen` and adds ~30s to a cold build (requires `cmake` and
 `clang`/`libclang`).
 
-`fast-md5` has no native build dependency — it uses Rust inline
+`fast-md5` has no native build dependency - it uses Rust inline
 assembly for x86_64 and aarch64 and a portable fallback elsewhere.
 For a server using the `aws-lc-sys` MD5 backend instead of `fast-md5`, use
 `--no-default-features --features server,dict-rfc`. Neither role requires
@@ -428,7 +431,7 @@ The pipeline for every accepted connection is:
    `ClientStore::lookup_radsec_by_cert(src, peer)` maps the peer's
    leaf certificate (and source address) to a registered `Client`.
    The store may key off Subject DN, SAN, SPKI fingerprint, source
-   IP, or any combination — `radsecproxy`'s `verifyconfcert` policy.
+   IP, or any combination - `radsecproxy`'s `verifyconfcert` policy.
    Returning `None` tears the connection down before any RADIUS
    frame is exchanged.
 
@@ -437,12 +440,10 @@ Long-lived connections can be torn down on revocation via
 
 ### PKI helpers
 
-Standing up a RadSec deployment usually stalls on PKI: a CA, a
-server cert with the right SAN, and one client cert per NAS, all
-with the EKUs / KUs / BasicConstraints that modern verifiers
-actually require. The `radius_tokio::pki` module (also gated on
-the `radsec` feature) wraps `aws-lc-sys` to do exactly that, with
-RFC 5280 / RFC 6614 §2.3 defaults baked in:
+The `radius_tokio::pki` module (gated on the `tls` feature, which
+`radsec` enables) wraps `aws-lc-sys` to generate a private CA, server
+certificates, and client certificates with RFC 5280 and RFC 6614
+section 2.3 defaults:
 
 ```rust,no_run
 # #[cfg(feature = "radsec")]
@@ -482,23 +483,23 @@ NAS via `CoaOriginator`. Replies (`CoA-ACK` / `CoA-NAK`,
 `Disconnect-ACK` / `Disconnect-NAK`) are correlated and surfaced
 as a typed `CoaOutcome`. The originator carries both the
 Authenticator field and a `Message-Authenticator` attribute on
-every request, per RFC 5176 §3.
+every request, per RFC 5176 section 3.
 
 ## Cryptography
 
 All cryptographic operations go through an in-tree `crypto` module
 that wraps `aws-lc-sys` directly:
 
-- HMAC-MD5 / MD5 — Request and Response Authenticators (RFC 2865 §3),
-  Message-Authenticator (RFC 3579 §3.2).
-- HMAC-SHA1 / HMAC-SHA256, AES, DES, key-wrap — Tunnel-Password,
+- HMAC-MD5 / MD5 - Request and Response Authenticators (RFC 2865 section 3),
+  Message-Authenticator (RFC 3579 section 3.2).
+- HMAC-SHA1 / HMAC-SHA256, AES, DES, key-wrap - Tunnel-Password,
   MS-CHAP, and the RadSec `SSL` layer.
-- `RAND_bytes` — Request Authenticator generation.
-- `CRYPTO_memcmp` — constant-time tag comparisons; re-exported
+- `RAND_bytes` - Request Authenticator generation.
+- `CRYPTO_memcmp` - constant-time tag comparisons; re-exported
   to consumers as `radius_tokio::ct_eq` for handler-side use.
 
 Every `unsafe` block carries a `// SAFETY:` comment explaining the
-invariants. FFI handles (`SSL`, `EVP_MD_CTX`, `HMAC_CTX`, `X509`, …)
+invariants. FFI handles (`SSL`, `EVP_MD_CTX`, `HMAC_CTX`, `X509`, ...)
 are wrapped in newtypes whose `Drop` impl frees via the correct
 `*_free` function.
 
@@ -508,39 +509,41 @@ The `tracing` and `metrics` features are additive and dependency-free
 when off. With them on, the library emits a fixed event vocabulary
 under the `radius_tokio` target / metric prefix:
 
-- `packets_dropped{reason=…}`, `requests_dispatched{code=…}`,
-  `replies_sent{code=…}`, `dedup_hits`, `send_errors`,
+- `packets_dropped{reason=...}`, `requests_dispatched{code=...}`,
+  `replies_sent{code=...}`, `dedup_hits`, `send_errors`,
   `handler_duration_seconds` (histogram).
 - Pressure-related drop reasons: `lookup_capacity` (pending UDP clients),
   `overloaded` (admitted UDP work), and `dedup_capacity` (reply budget).
 - RadSec-specific: `radsec_connections`, `radsec_admit_rejects`,
   `radsec_handshake_failures`, `radsec_cert_lookup_failures`,
   `radsec_revocations_applied`.
-- CoA originator: `coa_requests_sent{code=…}`, `coa_outcomes{outcome=…}`.
+- CoA originator: `coa_requests_sent{code=...}`, `coa_outcomes{outcome=...}`.
 
 The EAP crate emits its own vocabulary under `radius_tokio_eap`
 (session create / complete, method dispatch, fragment overflow,
 TLS handshake completion) so consumers can filter independently.
 
 Off-by-default macros expand to nothing when the features are
-disabled — there is no runtime cost.
+disabled - there is no runtime cost.
 
 ## MSRV
 
 **Rust 1.83.** Required for return-position `impl Trait` in traits;
 used pervasively for `async fn` in traits without `async-trait`.
-Pinned via `rust-version` in each `Cargo.toml`. This applies to the
-libraries; use stable Rust for tests, benchmarks, and examples.
+Declared as the minimum in `rust-version` in each `Cargo.toml`. This
+applies to the libraries; use stable Rust for tests, benchmarks, and
+examples.
 
 ## Platforms & testing
 
-CI builds and tests every push on:
+CI runs builds and tests on stable Rust and library builds on MSRV
+(1.83) for every push:
 
-| Host                        | Stable | MSRV (1.83) |
-| --------------------------- | :----: | :---------: |
-| Linux x86_64 (glibc)        |   ✓    |      ✓      |
-| macOS aarch64 (Apple Si.)   |   ✓    |      ✓      |
-| Windows x86_64 (MSVC)       |   ✓    |      ✓      |
+| Host                        | Stable (build + test) | MSRV 1.83 (library build) |
+| --------------------------- | :-------------------: | :-----------------------: |
+| Linux x86_64 (glibc)        |          Yes          |            Yes            |
+| macOS aarch64 (Apple Si.)   |          Yes          |            Yes            |
+| Windows x86_64 (MSVC)       |          Yes          |            Yes            |
 
 There is no architecture-specific code in the crate; the matrix
 exists to catch portability regressions in the codec, server, and
@@ -549,7 +552,7 @@ plus `nasm` on Windows for the perl-asm sources).
 
 End-to-end integration tests under `tests/` and
 `crates/radius-tokio-eap/tests/` drive the server with real RADIUS
-tooling — `radclient`, `radsecproxy`, and `eapol_test`. Those
+tooling - `radclient`, `radsecproxy`, and `eapol_test`. Those
 binaries only ship convenient packages on Linux, so the suites
 self-skip on macOS and Windows; the Linux CI cell installs them
 and runs the full set. Local development on macOS / Windows still
@@ -567,17 +570,21 @@ checking.
 The UDP benchmark reports verified completions, retries, timeouts,
 latency under load, and Linux process memory. It includes a cached
 SQLite client store and a database write per handler as an optional
-workload. See [BENCHMARKS.md](BENCHMARKS.md) for commands, results,
-and the cost of running with a tight replay budget.
+workload. See
+[`BENCHMARKS.md`](https://github.com/ogital-net/radius-tokio/blob/main/BENCHMARKS.md)
+for commands, results, and the cost of running with a tight replay
+budget.
 
 ## Non-goals
 
-[`NON_GOALS.md`](NON_GOALS.md) lists what this crate deliberately
-will not do. Roadmap items live in [`ROADMAP.md`](ROADMAP.md).
+[`NON_GOALS.md`](https://github.com/ogital-net/radius-tokio/blob/main/NON_GOALS.md)
+lists features this crate does not implement. Planned work lives in
+[`ROADMAP.md`](https://github.com/ogital-net/radius-tokio/blob/main/ROADMAP.md).
 
 ## License
 
-BSD 2-Clause — see [LICENSE](./LICENSE).
+BSD 2-Clause - see
+[`LICENSE`](https://github.com/ogital-net/radius-tokio/blob/main/LICENSE).
 
 The vendored FreeRADIUS dictionaries under
 `crates/radius-tokio-dict/dictionaries/` carry their own upstream

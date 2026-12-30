@@ -4,31 +4,31 @@
 //! chosen EAP method to completion. A realistic deployment usually
 //! needs more than that:
 //!
-//! * The supplicant population is mixed — some endpoints speak
+//! * The supplicant population is mixed - some endpoints speak
 //!   PEAP+MSCHAPv2, others EAP-TLS, a handful only EAP-MD5 on
 //!   wired 802.1X. The NAS has no idea which one any given user
 //!   prefers; it just blindly forwards whatever the supplicant
 //!   sent.
-//! * Even a single supplicant negotiates: per RFC 3748 §5.3 it
+//! * Even a single supplicant negotiates: per RFC 3748 section 5.3 it
 //!   may answer the server's offered method with `EAP-Response/Nak`
 //!   listing the methods it actually supports. A useful server
 //!   pivots to one of those instead of hard-failing.
 //!
 //! This module ships the small amount of "batteries included" glue
 //! that turns the per-method state machines in this crate
-//! (`EapMd5`, `EapTls`, `Peap`, `EapTtls`, `EapMsChapV2`, …) into
+//! (`EapMd5`, `EapTls`, `Peap`, `EapTtls`, `EapMsChapV2`, ...) into
 //! a single [`Handler`] you can drop straight into
 //! `radius_tokio::server::Server::builder().handler(...)`.
 //!
 //! # Pieces
 //!
-//! * [`DynMethodFactory`] — object-safe
+//! * [`DynMethodFactory`] - object-safe
 //!   sibling of [`MethodFactory`](crate::MethodFactory). Implemented
 //!   automatically for any `MethodFactory` via the
 //!   [`DynFactory`](crate::DynFactory) adapter.
-//! * [`EapRouter`] — the registration table: EAP `Type` → factory,
+//! * [`EapRouter`] - the registration table: EAP `Type` -> factory,
 //!   plus the preferred type to offer on the very first round.
-//! * [`MultiEapHandler`] — a [`Handler`] that drives whichever
+//! * [`MultiEapHandler`] - a [`Handler`] that drives whichever
 //!   method the router picked. Handles `EAP-Response/Nak` by
 //!   pivoting to the next supported method the peer suggested,
 //!   tracks already-tried methods so the peer can't loop forever,
@@ -96,33 +96,33 @@ impl std::fmt::Debug for EapRouter {
 }
 
 impl EapRouter {
-    /// Start configuring a router.
+    /// Creates a new [`EapRouterBuilder`].
     #[must_use]
     pub fn builder() -> EapRouterBuilder {
         EapRouterBuilder::default()
     }
 
-    /// EAP `Type` the router offers on the very first round
-    /// (before the peer has had a chance to `Nak` anything).
+    /// Returns the EAP `Type` offered on the first round before any `Nak`
+    /// negotiation.
     #[must_use]
     pub fn preferred(&self) -> EapType {
         self.preferred
     }
 
-    /// Look up the factory registered for `typ`, if any.
+    /// Looks up the factory registered for `typ`, if any.
     #[must_use]
     pub fn lookup(&self, typ: EapType) -> Option<&Arc<dyn DynMethodFactory>> {
         self.methods.get(&typ.0)
     }
 
-    /// True if `typ` is in the routing table.
+    /// Returns `true` if `typ` is registered in the routing table.
     #[must_use]
     pub fn supports(&self, typ: EapType) -> bool {
         self.methods.contains_key(&typ.0)
     }
 
-    /// Iterate every `(type, factory)` registered with the router,
-    /// in unspecified order.
+    /// Returns an iterator over every registered `(type, factory)` pair in
+    /// unspecified order.
     pub fn iter(&self) -> impl Iterator<Item = (EapType, &Arc<dyn DynMethodFactory>)> {
         self.methods.iter().map(|(&t, f)| (EapType(t), f))
     }
@@ -162,21 +162,16 @@ impl std::fmt::Display for RouterBuildError {
 impl std::error::Error for RouterBuildError {}
 
 impl EapRouterBuilder {
-    /// Set the EAP `Type` the router offers on the first round.
-    ///
-    /// The peer may still `Nak` to a different supported type; the
-    /// preferred type just decides what gets offered before any
-    /// negotiation happens.
+    /// Sets the EAP `Type` offered on the first round before any `Nak`
+    /// negotiation.
     #[must_use]
     pub fn preferred(mut self, typ: EapType) -> Self {
         self.preferred = Some(typ);
         self
     }
 
-    /// Register a [`DynMethodFactory`]. The factory's
-    /// [`DynMethodFactory::typ`] decides which EAP `Type` byte it
-    /// answers for; replaces any previously-registered factory for
-    /// the same type.
+    /// Registers a [`DynMethodFactory`] under its [`DynMethodFactory::typ`],
+    /// replacing any previous factory for that type.
     #[must_use]
     pub fn register<F: DynMethodFactory>(mut self, factory: F) -> Self {
         let typ = factory.typ();
@@ -184,9 +179,8 @@ impl EapRouterBuilder {
         self
     }
 
-    /// Convenience: wrap a typed [`MethodFactory`](crate::MethodFactory)
-    /// in [`DynFactory`](crate::DynFactory) and register it under
-    /// `typ`.
+    /// Wraps a typed [`MethodFactory`](crate::MethodFactory) in
+    /// [`DynFactory`](crate::DynFactory) and registers it under `typ`.
     #[must_use]
     pub fn register_typed<F>(self, typ: EapType, factory: F) -> Self
     where
@@ -196,13 +190,12 @@ impl EapRouterBuilder {
         self.register(crate::method::DynFactory::new(typ, factory))
     }
 
-    /// Finalise the router.
+    /// Builds the [`EapRouter`].
     ///
     /// # Errors
     ///
-    /// Returns [`RouterBuildError`] if no methods were registered,
-    /// no preferred type was set, or the preferred type isn't in
-    /// the table.
+    /// Returns [`RouterBuildError`] if no methods were registered, no
+    /// preferred type was set, or the preferred type is not registered.
     pub fn build(self) -> Result<EapRouter, RouterBuildError> {
         if self.methods.is_empty() {
             return Err(RouterBuildError::NoMethods);
@@ -218,7 +211,7 @@ impl EapRouterBuilder {
     }
 }
 
-/// [`Handler`] backed by an [`EapRouter`] — dispatches the inbound
+/// [`Handler`] backed by an [`EapRouter`] - dispatches the inbound
 /// `EAP-Message` to whichever method the peer ended up agreeing on.
 ///
 /// On the very first `EAP-Response/Identity` round the handler
@@ -226,12 +219,12 @@ impl EapRouterBuilder {
 /// `EAP-Response/Nak` listing other methods it supports, the
 /// handler pivots to the first one that's registered with the
 /// router *and* hasn't been tried on this session yet (per
-/// RFC 3748 §5.3). When every router-supported type the peer
+/// RFC 3748 section 5.3). When every router-supported type the peer
 /// suggests has already been tried, the handler emits
 /// `EAP-Failure` / `Access-Reject`.
 ///
-/// Everything else — session storage, `State`-cookie minting,
-/// MS-MPPE key emission, the [`AcceptDecorator`] hook — works
+/// Everything else - session storage, `State`-cookie minting,
+/// MS-MPPE key emission, the [`AcceptDecorator`] hook - works
 /// identically to [`EapHandler`](crate::EapHandler).
 pub struct MultiEapHandler<S = InMemorySessionStore<BoxedEapMethod>>
 where
@@ -243,8 +236,7 @@ where
 }
 
 impl MultiEapHandler<InMemorySessionStore<BoxedEapMethod>> {
-    /// Build a handler backed by the bundled
-    /// [`InMemorySessionStore`].
+    /// Creates a handler backed by the bundled [`InMemorySessionStore`].
     #[must_use]
     pub fn new(router: EapRouter) -> Self {
         Self {
@@ -259,10 +251,8 @@ impl<S> MultiEapHandler<S>
 where
     S: SessionStore<Method = BoxedEapMethod>,
 {
-    /// Build a handler against a custom session store. The store's
-    /// `Method` type must be the type-erased [`BoxedEapMethod`]
-    /// since the router may stash any of several method state
-    /// machines on a given session.
+    /// Creates a handler backed by a custom [`SessionStore`] storing
+    /// [`BoxedEapMethod`] values.
     pub fn with_store(router: EapRouter, store: S) -> Self {
         Self {
             router,
@@ -271,16 +261,18 @@ where
         }
     }
 
-    /// Install an [`AcceptDecorator`] that stamps additional
-    /// RADIUS attributes onto each emitted `Access-Accept`. Same
-    /// semantics as [`EapHandler::with_accept_decorator`](crate::EapHandler::with_accept_decorator).
+    /// Installs an [`AcceptDecorator`] to append additional RADIUS
+    /// attributes onto each emitted `Access-Accept`.
+    ///
+    /// Same semantics as
+    /// [`EapHandler::with_accept_decorator`](crate::EapHandler::with_accept_decorator).
     #[must_use]
     pub fn with_accept_decorator<D: AcceptDecorator>(mut self, decorator: D) -> Self {
         self.accept_decorator = Some(Box::new(decorator));
         self
     }
 
-    /// Borrow the routing table this handler dispatches against.
+    /// Returns a reference to the routing table used by this handler.
     #[must_use]
     pub fn router(&self) -> &EapRouter {
         &self.router
@@ -365,7 +357,7 @@ where
             };
             if let Some(expected_id) = session.expected_eap_id {
                 if peer_id != expected_id {
-                    // RFC 3748 §4.1 / §5.3: silently discard responses whose
+                    // RFC 3748 section 4.1 / section 5.3: silently discard responses whose
                     // Identifier does not match the outstanding Request,
                     // keeping the live session intact for the real reply.
                     self.store.insert(id, session).await;
@@ -386,7 +378,7 @@ where
                     .copied()
                     .map(EapType)
                     .filter(|t| {
-                        // RFC 3748 §5.3.1: a desired-type byte of 0 is
+                        // RFC 3748 section 5.3.1: a desired-type byte of 0 is
                         // the "no acceptable alternative" sentinel.
                         t.0 != 0 && self.router.supports(*t) && !session.tried_types.contains(t)
                     })
@@ -432,7 +424,7 @@ where
             let current_typ = session.method.typ();
             if pkt.typ() != Some(current_typ) {
                 // Wrong type and not a Nak (including unexpected Identity)
-                // — terminate.
+                // - terminate.
                 debug!(
                     event = "session_wrong_type",
                     expected = current_typ.0,
@@ -652,7 +644,7 @@ mod tests {
         );
     }
 
-    // ── dispatch tests ───────────────────────────────────────────
+    // -- dispatch tests -------------------------------------------
     //
     // Drive `MultiEapHandler::dispatch` directly, bypassing the
     // full `Handler::handle` pipeline. This exercises the routing
@@ -688,7 +680,7 @@ mod tests {
     }
 
     // Thin shim so the existing tests don't have to pass an
-    // outer-request snapshot — they exercise routing logic that
+    // outer-request snapshot - they exercise routing logic that
     // doesn't read the outer attributes.
     impl<S> MultiEapHandler<S>
     where
@@ -761,7 +753,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_nak_pivots_to_supported_alternative() {
         let handler = handler_for(build_router(EapType::PEAP, true));
-        // Round 1: identity → Challenge(PEAP), session created.
+        // Round 1: identity -> Challenge(PEAP), session created.
         let id_pkt = make_packet(1, EapTypeRT::IDENTITY, b"alice");
         let state = match handler
             .dispatch(None, &id_pkt, Some(b"alice".to_vec()))
@@ -793,8 +785,8 @@ mod tests {
             Dispatch::Challenge { state, .. } => state,
             other => panic!("expected Challenge, got {:?}", DispatchTag::of(&other)),
         };
-        // Nak desired-types = [0] is the RFC 3748 §5.3.1 "no
-        // acceptable alternative" sentinel — must reject, not pivot.
+        // Nak desired-types = [0] is the RFC 3748 section 5.3.1 "no
+        // acceptable alternative" sentinel - must reject, not pivot.
         let nak_pkt = make_packet(2, EapTypeRT::NAK, &[0]);
         let d = handler.dispatch(Some(state), &nak_pkt, None).await.unwrap();
         assert!(matches!(d, Dispatch::Reject { .. }));
@@ -821,7 +813,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_nak_loop_to_already_tried_rejects() {
         let handler = handler_for(build_router(EapType::PEAP, true));
-        // Round 1: identity → PEAP challenge.
+        // Round 1: identity -> PEAP challenge.
         let id_pkt = make_packet(1, EapTypeRT::IDENTITY, b"alice");
         let state = match handler
             .dispatch(None, &id_pkt, Some(b"alice".to_vec()))
@@ -831,7 +823,7 @@ mod tests {
             Dispatch::Challenge { state, .. } => state,
             other => panic!("expected Challenge, got {:?}", DispatchTag::of(&other)),
         };
-        // Round 2: peer Naks to PEAP (already offered) → reject.
+        // Round 2: peer Naks to PEAP (already offered) -> reject.
         let nak_pkt = make_packet(2, EapTypeRT::NAK, &[EapType::PEAP.0]);
         let d = handler.dispatch(Some(state), &nak_pkt, None).await.unwrap();
         assert!(matches!(d, Dispatch::Reject { .. }));
@@ -840,7 +832,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_wrong_type_response_rejects() {
         let handler = handler_for(build_router(EapType::PEAP, true));
-        // Round 1: identity → PEAP challenge.
+        // Round 1: identity -> PEAP challenge.
         let id_pkt = make_packet(1, EapTypeRT::IDENTITY, b"alice");
         let state = match handler
             .dispatch(None, &id_pkt, Some(b"alice".to_vec()))
@@ -882,7 +874,7 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_step_failure_yields_reject() {
-        // PEAP succeeds, MD5 fails. Drive PEAP→Nak→MD5→Failure.
+        // PEAP succeeds, MD5 fails. Drive PEAP->Nak->MD5->Failure.
         let handler = handler_for(build_router(EapType::PEAP, false));
         let id_pkt = make_packet(1, EapTypeRT::IDENTITY, b"alice");
         let state = match handler

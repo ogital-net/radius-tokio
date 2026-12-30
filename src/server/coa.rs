@@ -16,21 +16,21 @@
 //! Every originated request carries:
 //!
 //! * an Authenticator field equal to
-//!   `MD5(packet-with-zeroed-auth || secret)` (RFC 5176 §2.3, same
+//!   `MD5(packet-with-zeroed-auth || secret)` (RFC 5176 section 2.3, same
 //!   formula as Accounting-Request);
-//! * a `Message-Authenticator` attribute (RFC 3579 §3.2) keyed on
+//! * a `Message-Authenticator` attribute (RFC 3579 section 3.2) keyed on
 //!   the shared secret, computed with both the M-A slot and the
 //!   Authenticator field zeroed before computing the request MD5.
 //!
 //! Inbound replies are validated the same way: Response Authenticator
 //! (`MD5(reply-with-request-auth || secret)`) plus a present and
 //! valid `Message-Authenticator`. Anything else is a silent drop
-//! per RFC 5176 §3.5.
+//! per RFC 5176 section 3.5.
 //!
 //! # Identifier allocation
 //!
 //! The Identifier byte is owned per `target_addr`. We use a
-//! `(target → next-id)` counter and skip values still in flight to a
+//! `(target -> next-id)` counter and skip values still in flight to a
 //! given target. With a 1-byte field there is a hard ceiling of 256
 //! concurrent in-flight requests per target;
 //! [`CoaConfig::max_in_flight_per_target`] caps it well below that
@@ -38,7 +38,7 @@
 //!
 //! # Retry / backoff
 //!
-//! RFC 5080 §2.2.1 ("Retransmission Behaviour") describes the
+//! RFC 5080 section 2.2.1 ("Retransmission Behaviour") describes the
 //! retransmit pattern. We re-send the same packet bytes (same
 //! Identifier, same Authenticator) on each retry; the NAS's dedup
 //! cache will fold the duplicate.
@@ -62,17 +62,17 @@ use crate::AttributesView;
 /// [`crate::server::Request::code`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CoaAction {
-    /// `CoA-Request` (code 43, RFC 5176 §2.1). Reply with `CoA-ACK`
+    /// `CoA-Request` (code 43, RFC 5176 section 2.1). Reply with `CoA-ACK`
     /// on success or `CoA-NAK` carrying an [`ErrorCause`].
     Coa,
-    /// `Disconnect-Request` (code 40, RFC 5176 §2.2). Reply with
+    /// `Disconnect-Request` (code 40, RFC 5176 section 2.2). Reply with
     /// `Disconnect-ACK` on success or `Disconnect-NAK` carrying an
     /// [`ErrorCause`].
     Disconnect,
 }
 
 impl CoaAction {
-    /// Wire code emitted on a successful reply (`CoA-ACK` /
+    /// Returns the wire code emitted on a successful reply (`CoA-ACK` or
     /// `Disconnect-ACK`).
     #[must_use]
     pub fn ack_code(self) -> Code {
@@ -82,7 +82,7 @@ impl CoaAction {
         }
     }
 
-    /// Wire code emitted on a rejection (`CoA-NAK` /
+    /// Returns the wire code emitted on a rejection (`CoA-NAK` or
     /// `Disconnect-NAK`).
     #[must_use]
     pub fn nak_code(self) -> Code {
@@ -92,8 +92,8 @@ impl CoaAction {
         }
     }
 
-    /// Decode from the inbound packet code. Returns `None` for any
-    /// code that is not a CoA-Request or Disconnect-Request.
+    /// Decodes a `CoaAction` from an inbound packet code, returning `None`
+    /// for any code other than `CoA-Request` or `Disconnect-Request`.
     #[must_use]
     pub fn from_code(code: Code) -> Option<Self> {
         match code {
@@ -105,8 +105,8 @@ impl CoaAction {
 }
 
 /// `Error-Cause` (attribute 101) values a NAK reply may carry to
-/// tell the originator why it was rejected (RFC 5176 §3.5 — values
-/// inherited from RFC 3576 §5.18 plus 5176-specific additions).
+/// tell the originator why it was rejected (RFC 5176 section 3.5 - values
+/// inherited from RFC 3576 section 5.18 plus 5176-specific additions).
 ///
 /// Wire encoding is a 4-byte big-endian unsigned integer; conversion
 /// is via [`ErrorCause::from_u32`] / [`ErrorCause::to_u32`]. Codes not
@@ -114,39 +114,39 @@ impl CoaAction {
 /// stays total over the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ErrorCause {
-    /// 201 — Residual Session Context Removed.
+    /// 201 - Residual Session Context Removed.
     ResidualSessionContextRemoved,
-    /// 202 — Invalid EAP Packet (Ignored).
+    /// 202 - Invalid EAP Packet (Ignored).
     InvalidEapPacket,
-    /// 401 — Unsupported Attribute.
+    /// 401 - Unsupported Attribute.
     UnsupportedAttribute,
-    /// 402 — Missing Attribute.
+    /// 402 - Missing Attribute.
     MissingAttribute,
-    /// 403 — NAS Identification Mismatch.
+    /// 403 - NAS Identification Mismatch.
     NasIdentificationMismatch,
-    /// 404 — Invalid Request.
+    /// 404 - Invalid Request.
     InvalidRequest,
-    /// 405 — Unsupported Service.
+    /// 405 - Unsupported Service.
     UnsupportedService,
-    /// 406 — Unsupported Extension.
+    /// 406 - Unsupported Extension.
     UnsupportedExtension,
-    /// 407 — Invalid Attribute Value.
+    /// 407 - Invalid Attribute Value.
     InvalidAttributeValue,
-    /// 501 — Administratively Prohibited.
+    /// 501 - Administratively Prohibited.
     AdministrativelyProhibited,
-    /// 502 — Request Not Routable (Proxy).
+    /// 502 - Request Not Routable (Proxy).
     RequestNotRoutable,
-    /// 503 — Session Context Not Found.
+    /// 503 - Session Context Not Found.
     SessionContextNotFound,
-    /// 504 — Session Context Not Removable.
+    /// 504 - Session Context Not Removable.
     SessionContextNotRemovable,
-    /// 505 — Other Proxy Processing Error.
+    /// 505 - Other Proxy Processing Error.
     OtherProxyProcessingError,
-    /// 506 — Resources Unavailable.
+    /// 506 - Resources Unavailable.
     ResourcesUnavailable,
-    /// 507 — Request Initiated.
+    /// 507 - Request Initiated.
     RequestInitiated,
-    /// 508 — Multiple Session Selection Unsupported.
+    /// 508 - Multiple Session Selection Unsupported.
     MultipleSessionSelectionUnsupported,
     /// Any code not enumerated above; preserved for forward
     /// compatibility with future RFC additions or vendor extensions.
@@ -154,7 +154,7 @@ pub enum ErrorCause {
 }
 
 impl ErrorCause {
-    /// Decode from the on-wire integer.
+    /// Decodes an `Error-Cause` from its on-wire integer value.
     #[must_use]
     pub fn from_u32(v: u32) -> Self {
         match v {
@@ -179,7 +179,7 @@ impl ErrorCause {
         }
     }
 
-    /// Encode to the on-wire integer.
+    /// Encodes this `Error-Cause` to its on-wire integer value.
     #[must_use]
     pub fn to_u32(self) -> u32 {
         match self {
@@ -206,17 +206,17 @@ impl ErrorCause {
 }
 
 /// Tunables for [`CoaOriginator`]. All fields have sensible defaults
-/// derived from RFC 5080 §2.2.1; override per deployment.
+/// derived from RFC 5080 section 2.2.1; override per deployment.
 #[derive(Debug, Clone, Copy)]
 pub struct CoaConfig {
     /// Time to wait for the first ACK/NAK before retransmitting.
     /// Default 1 second.
     pub initial_timeout: Duration,
     /// Maximum number of retransmissions (excluding the original
-    /// send). Default 2 → up to 3 transmissions total.
+    /// send). Default 2 -> up to 3 transmissions total.
     pub max_retries: u8,
     /// Multiplier applied to the per-attempt timeout after each
-    /// retransmission. Default 2 → 1s, 2s, 4s.
+    /// retransmission. Default 2 -> 1s, 2s, 4s.
     pub backoff_multiplier: u32,
     /// Cap on the number of concurrent in-flight requests *per
     /// target NAS*. Hard-limited by the 1-byte Identifier field
@@ -247,7 +247,7 @@ pub enum CoaOutcome {
     },
     /// NAS rejected the request (`CoA-NAK` / `Disconnect-NAK`). The
     /// reply attributes typically include an `Error-Cause`
-    /// (attribute 101, RFC 5176 §3.5) explaining the rejection.
+    /// (attribute 101, RFC 5176 section 3.5) explaining the rejection.
     Nak {
         /// Owned attribute bytes from the reply.
         attributes: Vec<u8>,
@@ -257,18 +257,18 @@ pub enum CoaOutcome {
 /// Errors surfaced by the originator.
 #[derive(Debug)]
 pub enum CoaError {
-    /// I/O error talking to the socket. Terminal — typically means
+    /// I/O error talking to the socket. Terminal - typically means
     /// the underlying transport is gone.
     Io(io::Error),
     /// The supplied `build` closure produced a malformed packet.
     Codec(CodecError),
     /// All retries elapsed without a reply from the NAS.
     Timeout,
-    /// Too many requests already in flight to this target — back off
+    /// Too many requests already in flight to this target - back off
     /// or raise [`CoaConfig::max_in_flight_per_target`].
     InFlightLimit,
     /// Too many distinct targets are currently tracked within the
-    /// client's idle cursor TTL — wait for idle cursors to expire or
+    /// client's idle cursor TTL - wait for idle cursors to expire or
     /// use a higher tracked-peer limit.
     PeerLimit,
     /// Every Identifier in `0..=255` is already in flight to this
@@ -353,9 +353,10 @@ impl std::fmt::Debug for CoaOriginator {
 }
 
 impl CoaOriginator {
-    /// Bind a fresh UDP socket on `local_addr` and start the reader
-    /// task. Use `0.0.0.0:0` (or `[::]:0`) to let the OS pick the
-    /// ephemeral port — typical for an originator.
+    /// Binds a UDP socket on `local_addr` and starts the background reader
+    /// task.
+    ///
+    /// Pass `0.0.0.0:0` or `[::]:0` to let the OS choose an ephemeral port.
     ///
     /// # Errors
     ///
@@ -376,9 +377,7 @@ impl CoaOriginator {
         Ok(Self { transport, config })
     }
 
-    /// Local address the reader is listening on (the port the NAS
-    /// will see as the source of every request, and where it must
-    /// send the ACK/NAK).
+    /// Returns the local socket address the originator is bound to.
     ///
     /// # Errors
     ///
@@ -387,14 +386,11 @@ impl CoaOriginator {
         self.transport.local_addr()
     }
 
-    /// Send a `CoA-Request` to `target` and await `CoA-ACK` or
-    /// `CoA-NAK`.
+    /// Sends a `CoA-Request` to `target` and awaits `CoA-ACK` or `CoA-NAK`.
     ///
-    /// `secret` is the shared secret with the NAS. `build` is invoked
-    /// with a fresh [`PacketBuffer`] that already has the header and
-    /// a zeroed `Message-Authenticator` placeholder in place; append
-    /// CoA-specific attributes (User-Name / Acct-Session-Id /
-    /// dynamic VLAN / etc.) and return.
+    /// `secret` is the shared secret with the NAS. `build` receives a
+    /// [`PacketBuffer`] already initialized with the header and a zeroed
+    /// `Message-Authenticator` placeholder; append CoA attributes and return.
     ///
     /// # Errors
     ///
@@ -412,9 +408,10 @@ impl CoaOriginator {
             .await
     }
 
-    /// Send a `Disconnect-Request` to `target` and await
-    /// `Disconnect-ACK` or `Disconnect-NAK`. Same shape as
-    /// [`send_coa`](Self::send_coa).
+    /// Sends a `Disconnect-Request` to `target` and awaits `Disconnect-ACK`
+    /// or `Disconnect-NAK`.
+    ///
+    /// See [`send_coa`](Self::send_coa) for details.
     ///
     /// # Errors
     ///
