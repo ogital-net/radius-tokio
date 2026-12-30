@@ -40,7 +40,10 @@ impl UdpClient {
     /// Returns socket binding errors.
     pub async fn bind(local: SocketAddr, config: ClientConfig) -> io::Result<Self> {
         let socket = Arc::new(UdpSocket::bind(local).await?);
-        let registry = Arc::new(Registry::default());
+        let registry = Arc::new(Registry::new(
+            config.idle_cursor_ttl,
+            config.max_tracked_peers,
+        ));
         let reader = tokio::spawn(read_replies(Arc::clone(&socket), Arc::clone(&registry)));
         Ok(Self {
             socket,

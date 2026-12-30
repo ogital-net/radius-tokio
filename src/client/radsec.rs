@@ -83,7 +83,10 @@ impl RadsecClient {
         let certificate = connection
             .peer_certificate()
             .ok_or_else(|| io::Error::other("server certificate missing"))?;
-        let registry = Arc::new(Registry::default());
+        let registry = Arc::new(Registry::new(
+            config.idle_cursor_ttl,
+            config.max_tracked_peers,
+        ));
         let (commands, receiver) = mpsc::channel(config.max_in_flight_per_target.clamp(1, 256));
         let driver_registry = Arc::clone(&registry);
         let driver = tokio::spawn(async move {

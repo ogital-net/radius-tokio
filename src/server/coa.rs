@@ -267,6 +267,10 @@ pub enum CoaError {
     /// Too many requests already in flight to this target — back off
     /// or raise [`CoaConfig::max_in_flight_per_target`].
     InFlightLimit,
+    /// Too many distinct targets are currently tracked within the
+    /// client's idle cursor TTL — wait for idle cursors to expire or
+    /// use a higher tracked-peer limit.
+    PeerLimit,
     /// Every Identifier in `0..=255` is already in flight to this
     /// target. Should not be reachable while
     /// [`CoaConfig::max_in_flight_per_target`] is the default 16.
@@ -291,6 +295,7 @@ impl std::fmt::Display for CoaError {
             CoaError::Codec(e) => write!(f, "codec: {e}"),
             CoaError::Timeout => write!(f, "no reply within retry budget"),
             CoaError::InFlightLimit => write!(f, "per-target in-flight limit reached"),
+            CoaError::PeerLimit => write!(f, "tracked target limit reached"),
             CoaError::IdentifierExhausted => write!(
                 f,
                 "every RADIUS Identifier value is in flight to this target",
@@ -466,6 +471,7 @@ impl CoaOriginator {
                 ClientError::Codec(error) => CoaError::Codec(error),
                 ClientError::Timeout => CoaError::Timeout,
                 ClientError::InFlightLimit => CoaError::InFlightLimit,
+                ClientError::PeerLimit => CoaError::PeerLimit,
                 ClientError::IdentifierExhausted => CoaError::IdentifierExhausted,
                 ClientError::Closed => CoaError::Cancelled,
             });
@@ -575,6 +581,7 @@ mod tests {
                 CoaError::InFlightLimit,
                 "per-target in-flight limit reached",
             ),
+            (CoaError::PeerLimit, "tracked target limit reached"),
             (
                 CoaError::IdentifierExhausted,
                 "every RADIUS Identifier value is in flight to this target",
@@ -624,6 +631,7 @@ mod tests {
     fn error_source_returns_none_for_terminal_variants() {
         for err in [
             CoaError::Timeout,
+            CoaError::PeerLimit,
             CoaError::InFlightLimit,
             CoaError::IdentifierExhausted,
             CoaError::AuthenticatorMismatch,

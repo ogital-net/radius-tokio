@@ -205,3 +205,357 @@ async fn status_server_timeout_sends_fresh_probes_not_retransmits() {
     assert_eq!(response.code(), Code::ACCESS_ACCEPT);
     mock.await.unwrap();
 }
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn identical_accounting_updates_advance_across_many_endpoints() {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use radius_tokio::server::{
+        Client, Handler, HandlerResult, IpCidr, ListenerRole, Request as ServerRequest, Server,
+        StaticClients,
+    };
+
+    struct AcctCounter(Arc<AtomicUsize>);
+    impl Handler for AcctCounter {
+        fn handle(
+            &self,
+            request: ServerRequest<'_>,
+        ) -> impl std::future::Future<Output = HandlerResult> + Send {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(HandlerResult::Reply(
+                request.reply(Code::ACCOUNTING_RESPONSE),
+            ))
+        }
+    }
+
+    let secret = b"secret";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let probe_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = probe_sock.local_addr().unwrap();
+    drop(probe_sock);
+
+    let store = StaticClients::builder()
+        .add(
+            IpCidr::host(Ipv4Addr::LOCALHOST.into()),
+            Arc::new(Client::new(secret.as_slice())),
+        )
+        .build();
+    let server = Server::builder()
+        .clients(store)
+        .handler(AcctCounter(Arc::clone(&calls)))
+        .listen_udp_with(server_addr, ListenerRole::Acct)
+        .build()
+        .unwrap();
+    let shutdown = server.shutdown_handle();
+    let server_task = tokio::spawn(server.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = UdpClient::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        ClientConfig {
+            initial_timeout: Duration::from_secs(1),
+            max_retries: 0,
+            ..ClientConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // First accounting update to `server_addr`.
+    let make_acct = || {
+        let mut req = Request::accounting();
+        req.add_attribute(40, &3u32.to_be_bytes()).unwrap(); // Interim-Update
+        req.add_attribute(44, b"sess-1").unwrap();
+        req
+    };
+    let resp1 = client.send(server_addr, secret, make_acct()).await.unwrap();
+    assert_eq!(resp1.code(), Code::ACCOUNTING_RESPONSE);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Contact 1,024 additional endpoints within the default `max_tracked_peers`
+    // (16,384) and `idle_cursor_ttl` (60s) limits. `server_addr`'s exact cursor
+    // remains retained throughout.
+    for idx in 0..1024u16 {
+        let mut port = 20000 + idx;
+        if port == server_addr.port() {
+            port = 30000 + idx;
+        }
+        let other = SocketAddr::from(([127, 0, 0, 1], port));
+        let fut = client.send(other, secret, Request::access());
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => {}
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    // Second identical accounting update to `server_addr` gets identifier 1
+    // so the server processes it instead of treating it as a duplicate.
+    let resp2 = client.send(server_addr, secret, make_acct()).await.unwrap();
+    assert_eq!(resp2.code(), Code::ACCOUNTING_RESPONSE);
+    assert_ne!(resp1.identifier(), resp2.identifier());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // Advance by 128 more identical accounting updates and another 1,024
+    // distinct endpoints; the cursor remains exact and monotonic.
+    let mut expected_calls = 2;
+    for _ in 0..128 {
+        let resp = client.send(server_addr, secret, make_acct()).await.unwrap();
+        assert_eq!(resp.code(), Code::ACCOUNTING_RESPONSE);
+        expected_calls += 1;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), expected_calls);
+
+    for idx in 0..1024u16 {
+        let mut port = 22000 + idx;
+        if port == server_addr.port() {
+            port = 32000 + idx;
+        }
+        let other = SocketAddr::from(([127, 0, 0, 1], port));
+        let fut = client.send(other, secret, Request::access());
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => {}
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    let resp_final = client.send(server_addr, secret, make_acct()).await.unwrap();
+    assert_eq!(resp_final.code(), Code::ACCOUNTING_RESPONSE);
+    assert_eq!(calls.load(Ordering::SeqCst), expected_calls + 1);
+
+    shutdown.shutdown();
+    server_task.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn small_tracked_peer_limit_rejects_excess_peers_and_recovers_after_ttl() {
+    use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use radius_tokio::server::{
+        Client, Handler, HandlerResult, IpCidr, ListenerRole, Request as ServerRequest, Server,
+        StaticClients,
+    };
+
+    struct AcctCounter(Arc<AtomicUsize>);
+    impl Handler for AcctCounter {
+        fn handle(
+            &self,
+            request: ServerRequest<'_>,
+        ) -> impl std::future::Future<Output = HandlerResult> + Send {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(HandlerResult::Reply(
+                request.reply(Code::ACCOUNTING_RESPONSE),
+            ))
+        }
+    }
+
+    let secret = b"secret";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut probes = Vec::new();
+    for _ in 0..3 {
+        probes.push(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    }
+    let addrs: Vec<_> = probes
+        .into_iter()
+        .map(|sock| {
+            let addr = sock.local_addr().unwrap();
+            drop(sock);
+            addr
+        })
+        .collect();
+
+    let server = Server::builder()
+        .clients(
+            StaticClients::builder()
+                .add(
+                    IpCidr::host(Ipv4Addr::LOCALHOST.into()),
+                    Arc::new(Client::new(secret.as_slice())),
+                )
+                .build(),
+        )
+        .handler(AcctCounter(Arc::clone(&calls)))
+        .listen_udp_with(addrs[0], ListenerRole::Acct)
+        .listen_udp_with(addrs[1], ListenerRole::Acct)
+        .listen_udp_with(addrs[2], ListenerRole::Acct)
+        .build()
+        .unwrap();
+    let shutdown = server.shutdown_handle();
+    let server_task = tokio::spawn(server.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let ttl = Duration::from_millis(80);
+    let client = UdpClient::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        ClientConfig {
+            initial_timeout: Duration::from_secs(1),
+            max_retries: 0,
+            idle_cursor_ttl: ttl,
+            max_tracked_peers: 2,
+            ..ClientConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let make_acct = || {
+        let mut req = Request::accounting();
+        req.add_attribute(40, &3u32.to_be_bytes()).unwrap();
+        req.add_attribute(44, b"sess-cap").unwrap();
+        req
+    };
+
+    // First two endpoints occupy the 2 tracked cursor slots.
+    let r0 = client.send(addrs[0], secret, make_acct()).await.unwrap();
+    let r1 = client.send(addrs[1], secret, make_acct()).await.unwrap();
+    assert_eq!(r0.identifier(), 0);
+    assert_eq!(r1.identifier(), 0);
+
+    // A third new endpoint fails loudly with PeerLimit instead of evicting
+    // an unexpired cursor and causing silent accounting deduplication.
+    let err = client.send(addrs[2], secret, make_acct()).await;
+    assert!(matches!(err, Err(ClientError::PeerLimit)));
+
+    // Both retained endpoints continue delivering identical updates with
+    // advancing identifiers (2/2 processed on each).
+    let r0_next = client.send(addrs[0], secret, make_acct()).await.unwrap();
+    let r1_next = client.send(addrs[1], secret, make_acct()).await.unwrap();
+    assert_eq!(r0_next.identifier(), 1);
+    assert_eq!(r1_next.identifier(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+
+    // Once `idle_cursor_ttl` expires, idle cursors are reclaimed and the
+    // third endpoint is admitted.
+    tokio::time::sleep(ttl + Duration::from_millis(30)).await;
+    let r2 = client.send(addrs[2], secret, make_acct()).await.unwrap();
+    assert_eq!(r2.code(), Code::ACCOUNTING_RESPONSE);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
+
+    shutdown.shutdown();
+    server_task.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn accounting_cursors_do_not_collide_across_many_endpoints() {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use radius_tokio::server::{
+        Client, Handler, HandlerResult, IpCidr, ListenerRole, Request as ServerRequest, Server,
+        StaticClients,
+    };
+
+    struct AcctCounter(Arc<AtomicUsize>);
+    impl Handler for AcctCounter {
+        fn handle(
+            &self,
+            request: ServerRequest<'_>,
+        ) -> impl std::future::Future<Output = HandlerResult> + Send {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(HandlerResult::Reply(
+                request.reply(Code::ACCOUNTING_RESPONSE),
+            ))
+        }
+    }
+
+    let secret = b"secret";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut addrs = Vec::with_capacity(64);
+    let mut builder = Server::builder()
+        .clients(
+            StaticClients::builder()
+                .add(
+                    IpCidr::host(Ipv4Addr::LOCALHOST.into()),
+                    Arc::new(Client::new(secret.as_slice())),
+                )
+                .build(),
+        )
+        .handler(AcctCounter(Arc::clone(&calls)));
+
+    // Bind 32 independent accounting listeners on loopback.
+    let mut probes = Vec::with_capacity(32);
+    for _ in 0..32 {
+        probes.push(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    }
+    for probe in probes {
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        addrs.push(addr);
+        builder = builder.listen_udp_with(addr, ListenerRole::Acct);
+    }
+
+    let server = builder.build().unwrap();
+    let shutdown = server.shutdown_handle();
+    let server_task = tokio::spawn(server.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let client = UdpClient::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        ClientConfig {
+            initial_timeout: Duration::from_secs(1),
+            max_retries: 0,
+            ..ClientConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let make_acct = || {
+        let mut req = Request::accounting();
+        req.add_attribute(40, &3u32.to_be_bytes()).unwrap();
+        req.add_attribute(44, b"sess-cross").unwrap();
+        req
+    };
+
+    // First accounting update to every listener (id 0).
+    for &addr in &addrs {
+        let r = client.send(addr, secret, make_acct()).await.unwrap();
+        assert_eq!(r.code(), Code::ACCOUNTING_RESPONSE);
+        assert_eq!(r.identifier(), 0);
+    }
+
+    // Drive `busy_addr` through the remaining 255 identifiers (256 total
+    // requests on `busy_addr`, wrapping its cursor back to 0) plus 1,024
+    // transient endpoints.
+    let busy_addr = addrs[0];
+    for expected_id in 1..=u8::MAX {
+        let r = client.send(busy_addr, secret, make_acct()).await.unwrap();
+        assert_eq!(r.code(), Code::ACCOUNTING_RESPONSE);
+        assert_eq!(r.identifier(), expected_id);
+    }
+    let mut transient_port = 24000u16;
+    let mut churned = 0usize;
+    while churned < 1024 {
+        let other = SocketAddr::from(([127, 0, 0, 1], transient_port));
+        transient_port = transient_port.wrapping_add(1);
+        if addrs.contains(&other) {
+            continue;
+        }
+        let fut = client.send(other, secret, Request::access());
+        tokio::pin!(fut);
+        tokio::select! {
+            _ = &mut fut => {}
+            () = tokio::task::yield_now() => {}
+        }
+        churned += 1;
+    }
+
+    // Every other listener must still advance cleanly to identifier 1
+    // with zero deduplication suppression.
+    for &addr in &addrs[1..] {
+        let r = client.send(addr, secret, make_acct()).await.unwrap();
+        assert_eq!(r.code(), Code::ACCOUNTING_RESPONSE);
+        assert_eq!(r.identifier(), 1);
+    }
+
+    let expected_total = 32 + 255 + 31;
+    assert_eq!(calls.load(Ordering::SeqCst), expected_total);
+
+    shutdown.shutdown();
+    server_task.await.unwrap().unwrap();
+}
